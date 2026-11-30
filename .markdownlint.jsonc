@@ -1,0 +1,4 @@
+{
+  // Paragraphs and list items stay on one line; no line-length limit.
+  "MD013": false
+}

@@ -115,4 +115,4 @@ yet.
 
 [AGPL-3.0-or-later](LICENSE)
 
-Banner lettering: [Rye](https://fonts.google.com/specimen/Rye) by Sorkin Type (SIL Open Font License 1.1), White Rabbit by Matthew Welch, and Toxigenesis by Typodermic Fonts.
+Banner lettering: [Rye](https://fonts.google.com/specimen/Rye) by Sorkin Type (SIL Open Font License 1.1), and White Rabbit by Matthew Welch.

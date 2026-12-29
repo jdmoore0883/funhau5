@@ -1,0 +1,139 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Pass the operator's password hash on to each firewall (T-034): the
+# firewall and the gatekeeper, each through its module's set_login. As root,
+# from Stage 2 (login_force: every device, every run) or from the core's
+# playbook login.yml (the root runner's login_sync: the watcher on
+# /etc/shadow, the retry timer, the Midway). A device is called when the hash
+# changed since it last took it, or when it waits; one that fails waits, and
+# the retry timer tries again until it takes it. Only a $5$ or $6$ hash is
+# passed on (D-6); the hash is never logged or kept, only its SHA-256.
+# In:  login_force, login_out (optional: a folder for result.json),
+#      funhau5_operator (optional: else core.json's operator).
+# Out: login_file brought up to date; <login_out>/result.json: refused
+#      (why nothing was passed on, or ""), targets (each device: pending,
+#      detail, error).
+
+- name: Look for the firewall section's record
+  ansible.builtin.stat:
+    path: "{{ login_core_file }}"
+  register: lg_core_stat
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ login_core_file }}"
+  register: lg_core_raw
+  when: lg_core_stat.stat.exists
+
+- name: Keep the modules, their input and the operator
+  ansible.builtin.set_fact:
+    lg_core: "{{ (lg_core_raw.content | b64decode | from_json) if lg_core_stat.stat.exists else {} }}"
+
+- name: Keep the operator's name
+  ansible.builtin.set_fact:
+    lg_operator: "{{ funhau5_operator | default(lg_core.operator | default('')) }}"
+
+- name: Read the operator's password hash
+  ansible.builtin.getent:
+    database: shadow
+    key: "{{ lg_operator }}"
+    fail_key: false
+  when: lg_operator is match('^[a-z_][a-z0-9_-]{0,31}$')
+  no_log: true
+
+- name: Check it (only the hash's SHA-256 is kept)
+  ansible.builtin.set_fact:
+    lg_hash_ok: "{{ lg_hash is match(login_hash_pattern) }}"
+    lg_fp: "{{ lg_hash | hash('sha256') }}"
+    lg_kind: >-
+      {{ 'none' if lg_hash == '' else ('locked' if lg_hash[:1] in ['!', '*'] else
+      ('yescrypt' if lg_hash[:3] == '$y$' else ('SHA-256 or SHA-512' if lg_hash is match(login_hash_pattern) else 'another kind'))) }}
+  vars:
+    lg_hash: "{{ (ansible_facts.getent_shadow | default({}))[lg_operator][0] | default('') }}"
+  no_log: true
+
+- name: Read where each device stands
+  ansible.builtin.slurp:
+    src: "{{ login_file }}"
+  register: lg_state_raw
+  failed_when: false
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    lg_state: "{{ (lg_state_raw.content | b64decode | from_json).targets | default({})
+      if lg_state_raw.content is defined else {} }}"
+    lg_new: {}
+    lg_now: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+    lg_refused: >-
+      {{ 'no firewall set up yet' if lg_core.module is not defined else
+      ('no operator named in ' ~ login_core_file) if lg_operator == '' else
+      ('the password of ' ~ lg_operator ~ ' is ' ~ lg_kind ~ '; the firewalls take only SHA-256 or SHA-512 hashes'
+      ~ (', so unlock it with passwd -u' if lg_kind == 'locked' else ', so set it again with passwd'))
+      if not lg_hash_ok | bool else '' }}
+
+- name: The devices
+  ansible.builtin.set_fact:
+    lg_targets: >-
+      {{ ([{'key': 'firewall', 'module': lg_core.module, 'input': lg_core.input, 'requests': true}]
+      if lg_core.module is defined else [])
+      + ([{'key': 'gatekeeper', 'module': lg_core.gatekeeper.module, 'input': lg_core.gatekeeper.input, 'requests': false}]
+      if lg_core.gatekeeper.module is defined else []) }}
+
+- name: "Not passed on: {{ lg_refused }}"
+  ansible.builtin.debug:
+    msg: "The password wasn't passed on: {{ lg_refused }}."
+  when: lg_refused != ''
+
+- name: Pass it on
+  when: lg_refused == '' and not ansible_check_mode
+  block:
+    - name: Add a temporary folder (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: funhau5-login.
+      register: lg_tmp
+
+    - name: Keep it (the firewall section's tasks use it)
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ lg_tmp.path }}"
+
+    - name: Each device
+      ansible.builtin.include_tasks: _target.yml
+      loop: "{{ lg_targets }}"
+      loop_control:
+        loop_var: lg_target
+        label: "{{ lg_target.key }}"
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ lg_tmp.path }}"
+        state: absent
+      when: lg_tmp.path is defined
+
+- name: "Dry run: the password"
+  ansible.builtin.debug:
+    msg: "Would pass the password of {{ lg_operator }} on to: {{ lg_targets | map(attribute='key') | join(', ') }}."
+  when: lg_refused == '' and ansible_check_mode
+
+- name: Keep where each device stands
+  ansible.builtin.copy:
+    dest: "{{ login_file }}"
+    content: >-
+      {{ {'version': 1, 'operator': lg_operator, 'refused': lg_refused, 'time': lg_now,
+      'targets': lg_state | combine(lg_new)} | to_nice_json(indent=2) }}
+    owner: root
+    group: root
+    mode: "0600"
+  when: lg_core.module is defined
+
+- name: Leave the result for the runner
+  ansible.builtin.copy:
+    dest: "{{ login_out }}/result.json"
+    content: >-
+      {{ {'refused': lg_refused, 'targets': (lg_state | combine(lg_new)) | dict2items
+      | selectattr('key', 'in', lg_targets | map(attribute='key') | list) | items2dict} | to_json }}
+    mode: "0600"
+  when: login_out is defined

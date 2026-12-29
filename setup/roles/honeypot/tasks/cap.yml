@@ -1,0 +1,65 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Change the cap on one honeypot's network interface, as root with Stage 1's
+# Proxmox token. Started by honeypot.yml (the Midway's root runner, action
+# honeypot_cap) with honeypot_segment (HP01 ... HP99) and honeypot_cap_mbit
+# (Mbit/s, each direction; 0 for no cap). Running or stopped, the honeypot
+# keeps its state and its connections. The firewall isn't involved.
+# Out: <honeypot_out>/result.json {segment, vmid, name, cap}.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+      - honeypot_cap_mbit | default('') | string is match('^[0-9]{1,5}$')
+      - honeypot_cap_mbit | int <= 10000
+    fail_msg: honeypot_segment must be HP01 ... HP99; honeypot_cap_mbit 0 to 10000.
+    quiet: true
+
+- name: Change the honeypot's interface cap
+  block:
+    - name: Add a temporary folder (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: funhau5-honeypot-fw.
+      register: hp_fw_tmp_dir
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypot on this segment
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: Stop if there is none
+      ansible.builtin.fail:
+        msg: "There is no honeypot on {{ honeypot_segment }}."
+      when: hp_on_segment | length == 0
+
+    - name: Its interface
+      ansible.builtin.include_tasks: _cap.yml
+      vars:
+        hp_cap_mbit: "{{ honeypot_cap_mbit | int }}"
+        hp_cap_node: "{{ hp_node }}"
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': honeypot_segment, 'vmid': hp_vmid | int, 'name': hp_name,
+          'cap': honeypot_cap_mbit | int} | to_json }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_fw_tmp_dir.path }}"
+        state: absent
+      when: hp_fw_tmp_dir.path is defined

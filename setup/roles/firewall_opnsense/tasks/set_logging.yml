@@ -1,0 +1,204 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_logging: send the firewall log to the main server's syslog
+# listener, through OPNsense's own remote logging (one destination, System >
+# Settings > Logging > Remote). Every rule this module makes already logs.
+# In:  logging (address, port, transport: tcp), segments (name, nic).
+# Results: changed, detail, interfaces (segment name: its name in the
+# firewall log, for each segment of the input the firewall has); no requests.
+# Running it again changes nothing.
+#
+# The destination is found again by its description; a second one with the
+# same description is removed. Only the firewall log is sent, every level
+# and facility.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check the listener's details
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.logging is mapping
+      - funhau5_input.logging.address | default('') | string is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      - funhau5_input.logging.port | default(0) | int > 0
+      - funhau5_input.logging.port | default(0) | int < 65536
+      - funhau5_input.logging.transport | default('') in ['tcp']
+    fail_msg: >-
+      The core's logging input is incomplete or not supported (an IPv4 address, a port and
+      transport tcp are needed): {{ funhau5_input.logging | default({}) | to_json }}
+    quiet: true
+
+- name: Ask OPNsense what a remote destination holds
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: syslog/settings/get_destination
+
+- name: Stop if this OPNsense has no remote logging API
+  ansible.builtin.fail:
+    msg: "The firewall has no remote logging API (answer {{ opn_status }})."
+  when: opn_status | int != 200 or opn_json.destination is not defined
+
+# The source applications come from the firewall itself: the first name of
+# opnsense_log_programs it offers, else the one whose label names the
+# firewall.
+- name: Pick the firewall log among the source applications
+  ansible.builtin.set_fact:
+    opn_log_program: >-
+      {%- set po = opn_json.destination.program | default({}) -%}
+      {%- set po = po if po is mapping else {} -%}
+      {%- set named = opnsense_log_programs | select('in', po.keys() | list) | list -%}
+      {%- set labelled = po | dict2items | selectattr('value', 'mapping')
+        | selectattr('value.value', 'defined') | selectattr('value.value', 'search', '(?i)firewall')
+        | map(attribute='key') | list -%}
+      {{ (named + labelled + [''])[0] }}
+    opn_log_programs_offered: "{{ (opn_json.destination.program | default({}) if opn_json.destination.program | default({}) is mapping else {}) | list }}"
+
+- name: Stop if the firewall log isn't offered
+  ansible.builtin.fail:
+    msg: >-
+      The firewall's remote logging doesn't offer its firewall log as a source
+      (offered: {{ opn_log_programs_offered | join(', ') }}).
+  when: opn_log_program == ''
+
+- name: The destination wanted
+  ansible.builtin.set_fact:
+    opn_log_want:
+      enabled: "1"
+      transport: tcp4
+      program: "{{ opn_log_program }}"
+      level: ""
+      facility: ""
+      hostname: "{{ funhau5_input.logging.address | string }}"
+      port: "{{ funhau5_input.logging.port | string }}"
+      rfc5424: "{{ opnsense_log_rfc5424 }}"
+      description: "{{ opnsense_log_descr }}"
+    opn_log_changed: false
+    opn_log_notes: []
+
+- name: Find this module's destinations
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: syslog/settings/search_destinations
+    opn_method: POST
+    opn_body:
+      current: 1
+      rowCount: -1
+      searchPhrase: "{{ opnsense_log_descr }}"
+
+- name: Stop if OPNsense didn't list them
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its remote logging destinations (answer {{ opn_status }})."
+  when: opn_status | int != 200
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    opn_log_have: >-
+      {{ opn_json.rows | default([]) | selectattr('description', 'defined')
+      | selectattr('description', 'equalto', opnsense_log_descr) | list }}
+
+- name: Remove the extra ones
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "syslog/settings/del_destination/{{ opn_log_extra.uuid }}"
+    opn_method: POST
+    opn_body: {}
+  loop: "{{ opn_log_have[1:] }}"
+  loop_control:
+    loop_var: opn_log_extra
+    label: "{{ opn_log_extra.uuid }}"
+
+- name: Note it
+  ansible.builtin.set_fact:
+    opn_log_changed: true
+    opn_log_notes: "{{ opn_log_notes + [(opn_log_have | length - 1) | string ~ ' extra destination(s) removed'] }}"
+  when: opn_log_have | length > 1
+
+- name: Read the one kept
+  when: opn_log_have | length > 0
+  block:
+    - name: Read its settings
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "syslog/settings/get_destination/{{ opn_log_have[0].uuid }}"
+
+    # A field offering choices comes as a mapping of its options: its value
+    # is the selected ones, comma-separated.
+    - name: Keep what differs from the wanted settings
+      ansible.builtin.set_fact:
+        opn_log_diff: >-
+          {%- set ns = namespace(d=[]) -%}
+          {%- set have = opn_json.destination | default({}) -%}
+          {%- for k, want in opn_log_want.items() -%}
+          {%- set v = have[k] | default('') -%}
+          {%- if v is mapping -%}
+          {%- set v = v | dict2items | selectattr('value', 'mapping')
+            | selectattr('value.selected', 'defined') | selectattr('value.selected', 'in', [1, '1', true])
+            | map(attribute='key') | sort | join(',') -%}
+          {%- endif -%}
+          {%- if v | string != want | string -%}{%- set ns.d = ns.d + [k] -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.d }}
+
+- name: Save the destination
+  when: opn_log_have | length == 0 or opn_log_diff | length > 0
+  block:
+    - name: "{{ 'Change' if opn_log_have | length > 0 else 'Add' }} it"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: >-
+          {{ ('syslog/settings/set_destination/' ~ opn_log_have[0].uuid) if opn_log_have | length > 0
+          else 'syslog/settings/add_destination' }}
+        opn_method: POST
+        opn_body:
+          destination: "{{ opn_log_want }}"
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take the remote logging destination (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_log_changed: true
+        opn_log_notes: >-
+          {{ opn_log_notes + (['destination changed (' ~ opn_log_diff | join(', ') ~ ')'] if opn_log_have | length > 0
+          else ['destination added']) }}
+
+- name: Apply the logging settings
+  ansible.builtin.include_tasks: _apply.yml
+  vars:
+    opn_apply_path: syslog/service/reconfigure
+  when: opn_log_changed | bool
+
+- name: OPNsense's interfaces
+  ansible.builtin.include_tasks: _interfaces.yml
+
+# The firewall log names an interface by its device (vtnetN), the NIC's
+# number on the VM.
+- name: Each segment's name in the firewall log
+  ansible.builtin.set_fact:
+    opn_log_ifaces: >-
+      {%- set ns = namespace(m={}) -%}
+      {%- for s in funhau5_input.segments if s.nic is defined -%}
+      {%- set dev = 'vtnet' ~ s.nic | int -%}
+      {%- if dev in opn_ifs -%}{%- set ns.m = ns.m | combine({s.name: dev}) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ ns.m }}
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_log_changed | bool }}"
+      detail: >-
+        firewall log ({{ opn_log_program }}) to {{ opn_log_want.hostname }}:{{ opn_log_want.port }} over TCP{{
+        (' (' ~ opn_log_notes | join(', ') ~ ')') if opn_log_notes | length > 0 else ', unchanged' }}
+      interfaces: "{{ opn_log_ifaces }}"
+      requests: []

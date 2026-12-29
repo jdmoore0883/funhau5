@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-standby-route: installed by Funhau5's Rollout. Started at boot and
+# every minute by funhau5-standby-route.timer: on the interface holding the
+# host's LAN 1 address (ADDR), keeps a default route through the gatekeeper
+# (GW) at metric METRIC. The bridge's own default route has a lower metric
+# and wins while it is there; this one takes over when it is gone. Each
+# message is logged once, until it changes. Settings: the file below,
+# written by Rollout.
+
+set -Eeuo pipefail
+export LC_ALL=C
+readonly CONF=/etc/funhau5/standby-route.conf
+readonly LAST=/run/funhau5-standby-route.last
+# shellcheck source=/dev/null
+. "$CONF"
+: "${ADDR:?} ${GW:?} ${METRIC:?}"
+
+say() {
+  [[ $(cat "$LAST" 2>/dev/null) == "$1" ]] && return 0
+  printf '%s\n' "$1"
+  printf '%s' "$1" >"$LAST"
+}
+
+dev=$(ip -o -4 addr show to "$ADDR/32" | awk '{print $2; exit}')
+[[ -n $dev ]] || { say "No interface holds $ADDR yet (no LAN 1 bridge); waiting."; exit 0; }
+if [[ -n $(ip -4 route show default via "$GW" dev "$dev" metric "$METRIC") ]]; then
+  say "Standby route in place: default via $GW dev $dev metric $METRIC."
+  exit 0
+fi
+ip -4 route replace default via "$GW" dev "$dev" metric "$METRIC"
+rm -f "$LAST"
+say "Standby route added: default via $GW dev $dev metric $METRIC."

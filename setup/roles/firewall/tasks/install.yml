@@ -1,0 +1,163 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# What the module split needs on the main server: the modules' user
+# (stagemanager: not in the funhau5 group, no login), the folders for the
+# firewall's and the gatekeeper's API keys, the module runner, and both
+# modules (the firewall's and the gatekeeper's), installed root-owned and
+# read-only (module-contract.md).
+
+- name: Add the module user's group
+  ansible.builtin.group:
+    name: "{{ firewall_module_user }}"
+    system: true
+
+- name: Add the module user (no login, no home)
+  ansible.builtin.user:
+    name: "{{ firewall_module_user }}"
+    group: "{{ firewall_module_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    comment: Funhau5 firewall module user
+
+- name: Add the folder for the firewall's API key
+  ansible.builtin.file:
+    path: "{{ firewall_key_dir }}"
+    state: directory
+    owner: root
+    group: "{{ firewall_module_user }}"
+    mode: "0750"
+
+- name: Install what the core needs
+  ansible.builtin.apt:
+    name: "{{ firewall_core_packages }}"
+    install_recommends: false
+    lock_timeout: "{{ firewall_apt_lock_timeout }}"
+
+- name: Add the core's folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ firewall_base }}"
+    - "{{ firewall_base }}/bin"
+    - "{{ firewall_base }}/lib"
+    - "{{ firewall_base }}/modules"
+    - "{{ firewall_modules_dir }}"
+
+- name: Install the module runner
+  ansible.builtin.copy:
+    src: funhau5-module-run
+    dest: "{{ firewall_runner }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the runner's playbook and settings
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ firewall_base }}/lib/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: module-run.yml, dest: module-run.yml }
+    - { src: module-ansible.cfg, dest: ansible.cfg }
+    - { src: "{{ playbook_dir }}/inventory.yml", dest: inventory.yml }
+
+- name: Install the firewall module
+  ansible.builtin.include_tasks: install_module.yml
+  vars:
+    im_module: "{{ firewall_module }}"
+
+- name: Keep its manifest
+  ansible.builtin.set_fact:
+    fw_manifest: "{{ im_manifest }}"
+
+- name: Find this machine's architecture
+  ansible.builtin.command: dpkg --print-architecture
+  register: fw_arch
+  changed_when: false
+  check_mode: false
+
+- name: Check the firewall module's manifest
+  ansible.builtin.assert:
+    that:
+      - fw_manifest.name | default('') == firewall_module
+      - fw_manifest.entry_points | default([]) is superset(['build', 'wait_ready', 'status', 'add_segment'])
+      - fw_manifest.vm.nics | default([]) | sort == ['honeypot_uplink', 'uplink']
+      - fw_manifest.vm.cores | default(0) | int > 0
+      - fw_manifest.vm.memory | default(0) | int > 0
+      - fw_manifest.vm.disk_gb | default(0) | int > 0
+      - fw_manifest.ready.timeout | default(0) | int > 0
+      - fw_manifest.ready.interval | default(0) | int > 0
+    fail_msg: The firewall module's manifest ({{ firewall_module }}/manifest.yml) is incomplete.
+    quiet: true
+
+- name: Stop if the firewall module has no image for this architecture
+  ansible.builtin.assert:
+    that:
+      - fw_manifest.image[fw_arch.stdout] is defined
+      - fw_manifest.image[fw_arch.stdout].url is match('^https://')
+      - fw_manifest.image[fw_arch.stdout].sha512 is match('^[0-9a-f]{128}$')
+      - fw_manifest.image[fw_arch.stdout].compression | default('') == 'xz'
+      - fw_manifest.image[fw_arch.stdout].file is match('^[A-Za-z0-9._-]+$')
+    fail_msg: The firewall module ({{ firewall_module }}) has no usable image for {{ fw_arch.stdout }}.
+    quiet: true
+
+- name: Keep the image's details
+  ansible.builtin.set_fact:
+    fw_image: "{{ fw_manifest.image[fw_arch.stdout] }}"
+
+- name: Install the gatekeeper's module
+  ansible.builtin.include_tasks: install_module.yml
+  vars:
+    im_module: "{{ gatekeeper_module }}"
+
+- name: Keep its manifest
+  ansible.builtin.set_fact:
+    gk_manifest: "{{ im_manifest }}"
+
+- name: Check the gatekeeper module's manifest
+  ansible.builtin.assert:
+    that:
+      - gk_manifest.name | default('') == gatekeeper_module
+      - gk_manifest.entry_points | default([]) is superset(['build', 'wait_ready', 'status', 'apply_policy',
+        'update_lists', 'expose', 'unexpose', 'set_uplink'])
+      - gk_manifest.guest.type | default('') == 'lxc'
+      - gk_manifest.guest.ostype | default('') is match('^[a-z]+$')
+      - gk_manifest.guest.features | default([]) is sequence
+      - gk_manifest.guest.features | default([]) | difference(['nesting']) | length == 0
+      - gk_manifest.guest.nics | default([]) | sort == ['management', 'transit', 'uplink']
+      - gk_manifest.guest.cores | default(0) | int > 0
+      - gk_manifest.guest.memory | default(0) | int > 0
+      - gk_manifest.guest.swap | default(-1) | int >= 0
+      - gk_manifest.guest.disk_gb | default(0) | int > 0
+      - gk_manifest.ready.timeout | default(0) | int > 0
+      - gk_manifest.ready.interval | default(0) | int > 0
+      - gk_manifest.image[fw_arch.stdout] is defined
+      - gk_manifest.image[fw_arch.stdout].url | default('') is match('^https://')
+      - gk_manifest.image[fw_arch.stdout].sha256 | default('') is match('^[0-9a-f]{64}$')
+      - gk_manifest.image[fw_arch.stdout].file | default('') is match('^[A-Za-z0-9._-]+[.]tar[.]gz$')
+    fail_msg: >-
+      The gatekeeper's module ({{ gatekeeper_module }}/manifest.yml) is incomplete, or has no usable
+      image for {{ fw_arch.stdout }}.
+    quiet: true
+
+- name: Keep the gatekeeper's image details
+  ansible.builtin.set_fact:
+    gk_image: "{{ gk_manifest.image[fw_arch.stdout] }}"
+
+- name: Add the folder for the gatekeeper's API key
+  ansible.builtin.file:
+    path: "{{ gatekeeper_key_dir }}"
+    state: directory
+    owner: root
+    group: "{{ firewall_module_user }}"
+    mode: "0750"

@@ -1,0 +1,31 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# What enabling and disabling need from the firewall section: its record
+# (core.json: the module and its input), with a WAN 2.
+# Out: fw_check_input.
+
+- name: Look for the firewall section's record
+  ansible.builtin.stat:
+    path: "{{ firewall_core_file }}"
+  register: hp_core_stat
+
+- name: Stop if the firewall section hasn't run
+  ansible.builtin.fail:
+    msg: "The firewall isn't set up yet ({{ firewall_core_file }} is missing). Finish setup first (the Midway's Setup page)."
+  when: not hp_core_stat.stat.exists
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ firewall_core_file }}"
+  register: hp_core_raw
+
+- name: Keep the firewall module's input
+  ansible.builtin.set_fact:
+    fw_check_input: "{{ (hp_core_raw.content | b64decode | from_json).input }}"
+
+- name: Stop if the firewall has no WAN 2
+  ansible.builtin.fail:
+    msg: The firewall has no WAN 2 yet. Run the firewall section first (sudo funhau5-setup firewall).
+  when: fw_check_input.segments | selectattr('role', 'equalto', 'honeypot_uplink') | list | length == 0

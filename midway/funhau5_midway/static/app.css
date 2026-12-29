@@ -1,0 +1,1168 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright (C) 2026 jdmoore0883
+ *
+ * The Midway's layout. Colours and fonts come from the theme's custom
+ * properties (themes/<name>/theme.css); the values after each comma are
+ * only used if a theme leaves one out.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground, #14101c);
+  color: var(--text, #ede6f2);
+  font-family: var(--font-text, system-ui, sans-serif);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+a {
+  color: var(--accent, #f2b84b);
+}
+
+a:hover {
+  color: var(--accent-hover, #ffd88a);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent, #f2b84b);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ masthead */
+
+.stripes {
+  height: 10px;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--stripe-a, #b3262b) 0 18px,
+    var(--stripe-b, #f3e9d2) 18px 36px
+  );
+}
+
+/* Stays at the top of the window while the page scrolls. */
+.masthead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--bar, #1b1524);
+  border-bottom: 1px solid var(--line, #3a2f48);
+}
+
+/* On a short window it stays, but slimmer, so it hides less of the page. */
+@media (max-height: 560px) {
+  .masthead-inner {
+    padding: 8px 32px;
+  }
+
+  .brand-title {
+    font-size: 24px;
+  }
+
+  .brand-tagline {
+    display: none;
+  }
+
+  .nav a {
+    padding: 6px 12px;
+  }
+}
+
+.masthead-inner,
+.footer-inner,
+.page {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.masthead-inner {
+  padding: 18px 32px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-grow: 1;
+}
+
+.brand-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 34px;
+  letter-spacing: 0.02em;
+  color: var(--accent, #f2b84b);
+  text-decoration: none;
+}
+
+.brand-tagline {
+  color: var(--muted, #a79db3);
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nav a {
+  padding: 10px 14px;
+  border-radius: 8px;
+  color: var(--text-soft, #c9bfd4);
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--text, #ede6f2);
+  background: var(--line-soft, #2a2236);
+}
+
+.nav a[aria-current="page"] {
+  background: var(--line-soft, #2a2236);
+  color: var(--text, #ede6f2);
+  font-weight: 500;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-soft, #c9bfd4);
+  margin: 0;
+}
+
+.bulbs {
+  height: 10px;
+  background: radial-gradient(
+      circle,
+      var(--accent, #f2b84b) 0 2.5px,
+      color-mix(in srgb, var(--accent, #f2b84b) 25%, transparent) 3.5px,
+      transparent 5px
+    )
+    0 0 / 24px 10px repeat-x;
+}
+
+/* ------------------------------------------------------------ page */
+
+.page {
+  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  flex-grow: 1;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.push-right {
+  margin-left: auto;
+}
+
+.heading {
+  margin: 0;
+  font-family: var(--font-display, Georgia, serif);
+  font-weight: 400;
+  font-size: 24px;
+}
+
+.subheading {
+  margin: 16px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #a79db3);
+}
+
+.muted {
+  color: var(--muted, #a79db3);
+}
+
+.panel {
+  background: var(--panel, #1e1828);
+  border: 1px solid var(--line, #3a2f48);
+  border-radius: 12px;
+  padding: 16px 20px;
+}
+
+.alert {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--error-bg, rgb(255 107 111 / 14%));
+  color: var(--error, #ff6b6f);
+}
+
+/* ------------------------------------------------------------ job bar */
+
+.jobbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.jobbar-label {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent, #f2b84b);
+  font-weight: 600;
+}
+
+.jobbar-name {
+  font-weight: 500;
+}
+
+.progress {
+  flex: 1 1 200px;
+  height: 8px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--line-soft, #2a2236);
+  appearance: none;
+}
+
+.progress::-webkit-progress-bar {
+  background: var(--line-soft, #2a2236);
+}
+
+.progress::-webkit-progress-value {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--accent, #f2b84b) 0 10px,
+    var(--accent-deep, #d99a2b) 10px 20px
+  );
+}
+
+.progress::-moz-progress-bar {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--accent, #f2b84b) 0 10px,
+    var(--accent-deep, #d99a2b) 10px 20px
+  );
+}
+
+/* ------------------------------------------------------------ host strip */
+
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.host-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+
+.tile-part {
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line, #3a2f48);
+}
+
+/* "!" after a name: something needs attention; its page says what. */
+.alert-mark {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--warn-bg, rgb(242 184 75 / 16%));
+  color: var(--warn, #f2b84b);
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  text-decoration: none;
+}
+
+.attention {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-color: var(--warn, #f2b84b);
+}
+
+.attention p {
+  margin: 0 0 4px;
+}
+
+/* ------------------------------------------------------------ back gate (T-094) */
+
+/* The front page's address bar, under the masthead: two columns, one WAN
+   each, centred in its column. */
+.addresses {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 32px;
+  margin-bottom: 16px;
+}
+
+.address {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.address-mac {
+  font-size: 13px;
+}
+
+.address-value {
+  font-size: 26px;
+}
+
+.backgate-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  border-color: var(--warn, #f2b84b);
+  background: var(--warn-bg, rgb(242 184 75 / 16%));
+}
+
+.backgate-banner form {
+  margin: 0 0 0 auto;
+}
+
+.backgate {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.backgate p {
+  margin: 0;
+}
+
+.backgate-outcome {
+  padding-left: 10px;
+  border-left: 2px solid var(--line, #3a2f48);
+}
+
+.backgate-outcome-bad {
+  border-left-color: var(--error, #ff6b6f);
+}
+
+.backgate-message {
+  white-space: pre-wrap;
+}
+
+.backgate-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.prompt-form ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.wans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 12px;
+}
+
+.wans .button {
+  margin-top: auto;
+  align-self: flex-start;
+}
+
+.form input[type="radio"],
+.form input[type="checkbox"] {
+  min-height: 0;
+}
+
+.tile-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #a79db3);
+}
+
+.tile-value {
+  margin-top: 4px;
+  font-size: 16px;
+}
+
+/* The WAN addresses, each in its theme's colour and font. */
+.ip-wan1 {
+  color: var(--wan1-ip, var(--ok, #6fddbe));
+  font-family: var(--font-wan1-ip, var(--font-mono, ui-monospace, monospace));
+}
+
+.ip-wan2 {
+  color: var(--wan2-ip, var(--error, #ff6b6f));
+  font-family: var(--font-wan2-ip, var(--font-display, Georgia, serif));
+}
+
+/* In the front page's list, the colour only: the line's own font. */
+.table .sub .ip-wan1,
+.table .sub .ip-wan2 {
+  font-family: inherit;
+}
+
+/* ------------------------------------------------------------ tables */
+
+.table-wrap {
+  position: relative; /* keeps its hidden labels inside */
+  overflow-x: auto;
+  background: var(--panel, #1e1828);
+  border: 1px solid var(--line, #3a2f48);
+  border-radius: 12px;
+}
+
+.table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.table th {
+  font-weight: 500;
+  text-align: left;
+  padding: 12px 14px;
+  color: var(--muted, #a79db3);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--line, #3a2f48);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 14px;
+  border-bottom: 1px solid var(--line-soft, #2a2236);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.sub {
+  color: var(--muted, #a79db3);
+  font-size: 12px;
+}
+
+.sub.check-failed {
+  color: var(--error, #ff6b6f);
+}
+
+.num {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.pill {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-weight: 500;
+  background: var(--idle-bg, #2a2236);
+  color: var(--text-soft, #c9bfd4);
+}
+
+.pill-running,
+.pill-exposed,
+.pill-live,
+.pill-done {
+  background: var(--ok-bg, rgb(76 201 166 / 14%));
+  color: var(--ok, #6fddbe);
+}
+
+.pill-pending,
+.pill-building,
+.pill-queued {
+  background: var(--warn-bg, rgb(242 184 75 / 16%));
+  color: var(--warn, #f2b84b);
+}
+
+.pill-error,
+.pill-failed {
+  background: var(--error-bg, rgb(255 107 111 / 14%));
+  color: var(--error, #ff6b6f);
+}
+
+/* ------------------------------------------------------------ forms */
+
+.form .input-file {
+  padding: 8px 12px;
+  max-width: 100%;
+}
+
+/* Add a honeypot: the text, the catalogue button and the upload, evenly spaced. */
+.add-honeypot {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.add-honeypot > p {
+  margin: 0;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+}
+
+.input-small {
+  width: 14ch;
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #3a2f48);
+  background: var(--ground, #14101c);
+  color: var(--text, #ede6f2);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.confirm > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.confirm > summary::-webkit-details-marker {
+  display: none;
+}
+
+.confirm[open] > form {
+  margin-top: 8px;
+}
+
+/* A list of short values, one per line (e.g. a honeypot's exposed ports). */
+.lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ prompts */
+
+/* The one popup every prompt uses (parts/prompt.html, app.js). The dialog
+   itself has no padding, so a click on it is a click on the backdrop. */
+.prompt-dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--line, #3a2f48);
+  border-radius: 12px;
+  background: var(--panel, #1e1828);
+  color: var(--text, #ede6f2);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 55%);
+}
+
+.prompt-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+.prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 20px 24px;
+}
+
+.prompt-title {
+  margin: 0;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--accent, #f2b84b);
+}
+
+.prompt-form p {
+  margin: 0;
+}
+
+.prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.prompt-actions form {
+  margin: 0;
+}
+
+/* The honeypot catalogue's popup (parts/upload.html). */
+.catalogue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 50vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.catalogue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line, #3a2f48);
+}
+
+.catalogue-item form {
+  margin: 0;
+}
+
+.catalogue-text {
+  min-width: 0;
+}
+
+.button-danger {
+  background: var(--error, #ff6b6f);
+  color: var(--accent-ink, #1b1524);
+}
+
+.slots {
+  margin-top: 8px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.button {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--accent, #f2b84b);
+  color: var(--accent-ink, #1b1524);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: var(--accent-hover, #ffd88a);
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.button-quiet {
+  background: transparent;
+  color: var(--text, #ede6f2);
+  border: 1px solid var(--line, #3a2f48);
+  font-weight: 400;
+}
+
+.button-quiet:hover {
+  background: var(--line-soft, #2a2236);
+}
+
+/* An on/off switch: a submit button with role="switch". */
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.switch {
+  flex: none;
+  width: 52px;
+  height: 28px;
+  padding: 3px;
+  border-radius: 14px;
+  border: 1px solid var(--muted, #a79db3);
+  background: var(--ground, #14101c);
+  cursor: pointer;
+}
+
+.switch-knob {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--muted, #a79db3);
+  transition: transform 0.15s;
+}
+
+.switch[aria-checked="true"] {
+  border-color: var(--accent, #f2b84b);
+  background: var(--accent, #f2b84b);
+}
+
+.switch[aria-checked="true"] .switch-knob {
+  background: var(--accent-ink, #1b1524);
+  transform: translateX(24px);
+}
+
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.form label {
+  color: var(--text-soft, #c9bfd4);
+}
+
+.form input,
+.form select {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #3a2f48);
+  background: var(--ground, #14101c);
+  color: var(--text, #ede6f2);
+  font: inherit;
+}
+
+.form textarea {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #3a2f48);
+  background: var(--ground, #14101c);
+  color: var(--text, #ede6f2);
+  font-family: var(--mono, monospace);
+  font-size: 0.85em;
+  resize: vertical;
+}
+
+.form .button {
+  margin-top: 8px;
+}
+
+.form-row .button {
+  margin-top: 0;
+}
+
+/* Labels beside their fields (a honeypot's settings). */
+.form-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 24rem);
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.form-grid > span {
+  color: var(--text-soft, #c9bfd4);
+}
+
+/* A field with its hint below it. */
+.form-grid > .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.login {
+  max-width: 420px;
+  width: 100%;
+  margin: 32px auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ------------------------------------------------------------ job detail */
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted, #a79db3);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.event .num {
+  color: var(--muted, #a79db3);
+  margin-right: 8px;
+}
+
+.event-result {
+  font-weight: 600;
+}
+
+.event-error,
+.event-note {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.event-error {
+  color: var(--error, #ff6b6f);
+}
+
+.event-tag {
+  text-transform: uppercase;
+  font-size: 0.8em;
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+/* ------------------------------------------------------------ footer */
+
+.footer {
+  border-top: 1px solid var(--line, #3a2f48);
+  background: var(--bar, #1b1524);
+}
+
+.footer-inner {
+  padding: 16px 32px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: space-between;
+  color: var(--muted, #a79db3);
+  font-size: 13px;
+}
+
+/* ------------------------------------------------------------ honeypot page */
+
+.device-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line, #3a2f48);
+}
+
+.tabs a {
+  padding: 10px 16px;
+  border-bottom: 3px solid transparent;
+  color: var(--text-soft, #c9bfd4);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tabs a:hover {
+  color: var(--text, #ede6f2);
+  background: var(--line-soft, #2a2236);
+}
+
+.tabs a[aria-current="page"] {
+  border-bottom-color: var(--accent, #f2b84b);
+  color: var(--text, #ede6f2);
+  font-weight: 600;
+}
+
+.range-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.range-picker a {
+  padding: 6px 12px;
+  border-radius: 8px;
+  color: var(--text-soft, #c9bfd4);
+  text-decoration: none;
+}
+
+.range-picker a:hover,
+.range-picker a[aria-current="page"] {
+  background: var(--line-soft, #2a2236);
+  color: var(--text, #ede6f2);
+}
+
+.charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 12px;
+}
+
+.chart-box {
+  margin: 0;
+}
+
+.chart {
+  width: 100%;
+  height: 220px;
+  margin-top: 8px;
+  color: var(--text-soft, #c9bfd4);
+}
+
+.chart-message {
+  padding-top: 80px;
+  text-align: center;
+}
+
+.chart-legend {
+  min-height: 1.4em;
+  margin-top: 6px;
+}
+
+.table-compact td,
+.table-compact th {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.table .detail {
+  max-width: 40em;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.table tr.unparsed td {
+  color: var(--muted, #a79db3);
+}
+
+meter {
+  width: 8em;
+}
+
+.chart-box .flags {
+  margin-top: 8px;
+}
+
+.share {
+  display: block;
+  width: 100%;
+  min-width: 8em;
+  height: 10px;
+}
+
+.share-0 { fill: var(--ok, #6fddbe); background: var(--ok, #6fddbe); }
+.share-1 { fill: var(--warn, #f2b84b); background: var(--warn, #f2b84b); }
+.share-2 { fill: var(--error, #ff6b6f); background: var(--error, #ff6b6f); }
+.share-3 { fill: var(--muted, #a79db3); background: var(--muted, #a79db3); }
+
+.swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 2px;
+}
+
+/* Over dygraphs' own stylesheet, which comes later and says black. */
+.chart .dygraph-axis-label {
+  color: var(--muted, #a79db3);
+}
+
+/* ------------------------------------------------------------ pager */
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 8px 0;
+}
+
+.pager-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pager-link,
+.pager-gap {
+  min-width: 2em;
+  padding: 4px 8px;
+  border-radius: 8px;
+  text-align: center;
+  color: var(--text-soft, #c9bfd4);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+
+a.pager-link:hover {
+  background: var(--line-soft, #2a2236);
+  color: var(--text, #ede6f2);
+}
+
+.pager-link[aria-current="page"] {
+  background: var(--accent, #f2b84b);
+  color: var(--accent-ink, #1b1524);
+  font-weight: 600;
+}
+
+.pager-off {
+  color: var(--faint, #6f6580);
+}
+
+.pager-sizes {
+  margin-left: auto;
+}
+
+/* A blocklist on the resolver's page. */
+.blocklist {
+  margin-block: 0.75rem;
+}
+
+.blocklist summary {
+  cursor: pointer;
+}
+
+.blocklist .form {
+  margin-block: 0.75rem;
+}
+
+.blocklist-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.blocklist-row .blocklist {
+  flex: 1;
+  min-width: 0;
+}
+
+.blocklist-move {
+  display: flex;
+  gap: 4px;
+  margin-top: 0.85rem;
+}
+
+.blocklist-move button {
+  padding: 4px 8px;
+  border: 1px solid var(--line, #3a2f48);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-soft, #c9bfd4);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.blocklist-move button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ------------------------------------------------------------ flags */
+
+/* A blocklist's colour, picked on the resolver's page (blocklists.COLORS). A
+   theme can set its own shades. */
+.flag-red { --flag: var(--flag-red, #ff6b6f); }
+.flag-orange { --flag: var(--flag-orange, #ff9a52); }
+.flag-yellow { --flag: var(--flag-yellow, #f5d547); }
+.flag-green { --flag: var(--flag-green, #6fd08c); }
+.flag-blue { --flag: var(--flag-blue, #6cb2ff); }
+.flag-purple { --flag: var(--flag-purple, #b795ff); }
+.flag-pink { --flag: var(--flag-pink, #ff8fd0); }
+.flag-grey { --flag: var(--flag-grey, #b4b0bb); }
+
+.pill-flag {
+  background: color-mix(in srgb, var(--flag) 18%, transparent);
+  color: var(--flag);
+}
+
+.flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.table tr.flagged td {
+  background: color-mix(in srgb, var(--flag) 11%, transparent);
+}
+
+.table tr.flagged td:first-child {
+  box-shadow: inset 4px 0 0 var(--flag);
+}

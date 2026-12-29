@@ -1,0 +1,72 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Manifest of the OPNsense firewall module: what the core needs to know
+# without knowing OPNsense (module-contract.md). FreeBSD and OPNsense
+# releases are pinned as a pair.
+
+name: firewall_opnsense
+title: OPNsense 26.7
+version: 0.1.0
+
+# How the core reaches it: never directly. Only this module talks to the
+# firewall, through OPNsense's REST API (HTTPS, its uplink's address on the
+# transit link from the gatekeeper, port 443; T-071).
+reached_by: OPNsense REST API over HTTPS on its uplink (the transit link)
+entry_points:
+  [build, wait_ready, status, add_segment, apply_policy, update_lists, remove_segment, expose, unexpose, set_uplink, guest_agent,
+   set_logging, set_login]
+
+# The firewall log, as set_logging sends it to the main server's syslog
+# listener (data, never code; module-contract.md). OPNsense's filterlog: one
+# comma-separated line per packet or connection; the fields are counted from
+# 1 (5: the interface, as set_logging's "interfaces" names it; 20: the IPv4
+# destination). The listener writes "<time> <line>"; format is the parser's
+# (type regex, as a honeypot's), the whole line kept as its detail.
+log:
+  program: filterlog
+  separator: ","
+  interface_field: 5
+  destination_field: 20
+  format:
+    type: regex
+    time: iso
+    pattern: '^(?P<time>\S+) (?P<detail>(?:[^,]*,){8}4,(?:[^,]*,){9}(?P<src>[0-9.]{7,15}),[0-9.]{7,15}(?:,(?P<sport>[0-9]{1,5}),(?P<port>[0-9]{1,5}))?.*)$'
+
+# What this firewall can't do, so the core plans around it.
+capabilities:
+  nic_hotadd: false
+  savepoints: false
+
+# Debian packages this module needs on the main server (the core installs them).
+packages: [xorriso, openssl, curl]
+
+# The VM (guests.md). NICs in the order the VM gets them (net0, net1, ...):
+# OPNsense takes the first as WAN (its uplink: the transit link to the
+# gatekeeper, T-071), the second as WAN2 (the honeypots' uplink).
+vm:
+  ostype: other
+  machine: q35
+  cpu: x86-64-v2-AES
+  scsihw: virtio-scsi-single
+  cores: 2
+  memory: 1536
+  balloon: 1024
+  disk_gb: 16
+  nics: [uplink, honeypot_uplink]
+
+# The image the core downloads, checks, unpacks and uploads (per architecture;
+# amd64 only for now, arm64 would also need a UEFI VM).
+image:
+  amd64:
+    url: https://download.freebsd.org/releases/VM-IMAGES/15.1-RELEASE/amd64/Latest/FreeBSD-15.1-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz
+    sha512: bea82b91a983a20eb7ecdc6f11c1006d394ebbc5668b7f0ecdecf5a54fc5f9ea3a8384fc9f74a6611a9b08c183fa953327147ebfaa0de199fd015e67dd1e608a
+    compression: xz
+    file: FreeBSD-15.1-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2
+
+# How long the core keeps calling wait_ready, and how often (seconds).
+# First boot: FreeBSD turns itself into OPNsense (about 6 minutes in test 1b).
+ready:
+  timeout: 1800
+  interval: 10

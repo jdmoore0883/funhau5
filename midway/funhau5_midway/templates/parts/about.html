@@ -1,0 +1,14 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The Details tab: what the device is. #}
+{%- if dev.about or not dev.installed %}
+<section class="section">
+  <h2 class="subheading">About</h2>
+  {%- if dev.about %}
+  <p>{{ dev.about }}</p>
+  {%- endif %}
+  {%- if row.kind == 'honeypot' and not dev.installed %}
+  <p class="sub">A new one starts {{ 'with' if module.internet else 'without' }} internet access (its module's setting); it can be changed here once it is created.</p>
+  {%- endif %}
+</section>
+{%- endif %}

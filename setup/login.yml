@@ -1,0 +1,32 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The core's playbook for the operator's password (T-034), installed by
+# Stage 2 under /opt/funhau5/core and run as root by the Midway's root runner
+# (action login_sync), which passes:
+#   login_action - sync (pass the operator's hash on to each firewall that
+#                  hasn't taken it, or that waits)
+#   login_out    - a folder of root's for result.json
+#   funhau5_log  - the log the firewall modules' runs are added to
+
+- name: Funhau5 operator password
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - roles/firewall/defaults/main.yml
+    - roles/login/defaults/main.yml
+
+  tasks:
+    - name: Check the variables from the runner
+      ansible.builtin.assert:
+        that:
+          - login_action | default('') in ['sync']
+          - login_out | default('') is match('^/')
+        fail_msg: Start this with the Midway's root runner (funhau5-run), not ansible-playbook directly.
+        quiet: true
+
+    - name: "Password: {{ login_action }}"
+      ansible.builtin.include_role:
+        name: login
+        tasks_from: "{{ login_action }}.yml"

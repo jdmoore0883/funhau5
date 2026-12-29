@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the Midway's folders in /run, made again at every boot.
+# Gunicorn's socket (barker:barker, 0660; nginx's user is in barker's group).
+d {{ midway_socket_dir }} 0750 {{ midway_web_user }} {{ midway_web_user }} -
+# The root runner's state (the login check limit).
+d {{ midway_runner_state_dir }} 0700 root root -

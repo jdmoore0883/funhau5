@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5 (Rollout): the host's standby default route, through the gatekeeper.
+[Unit]
+Description=Funhau5: keep the host's standby route through the gatekeeper
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/funhau5-standby-route

@@ -1,0 +1,24 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+# The main server's tools (living list: tools.md), Debian packages installed
+# without recommends. The Midway's packages come from the base section, the
+# desktop and Firefox from the desktop section (T-083); ansible-core from
+# bootstrap.sh.
+tools_packages:
+  - curl
+  - ca-certificates
+  - xz-utils
+  - jq
+  - openssl
+  - xorriso
+  - htop
+  - bind9-dnsutils
+  - traceroute
+  - tcpdump
+  - unattended-upgrades
+  - python3-ansible-runner
+
+# How long apt waits for its lock (the daily apt jobs may hold it).
+tools_apt_lock_timeout: 600

@@ -1,0 +1,125 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Grow the log disk before a honeypot is created, when the Midway's storage
+# check says its logs don't fit (storage allotments). Done the way Proxmox
+# documents it: enlarge the disk through the API (the VM keeps running;
+# disks only ever grow), let the guest see the new size, then grow the file
+# system (XFS on the whole disk: no partition to grow first). A size that
+# isn't larger than the disk's changes nothing.
+# In: honeypot_logs_disk_gb (the new size, GiB), fw_pve, fw_self_vmid,
+#     fw_vm_storage.
+
+- name: Read this VM's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+
+- name: Find the log disk (by its serial)
+  ansible.builtin.set_fact:
+    hp_grow_disk: >-
+      {{ pve_data | dict2items | selectattr('key', 'match', '^(scsi|virtio|sata)[0-9]+$')
+      | selectattr('value', 'search', 'serial=' ~ (honeypot_logs_disk_serial | regex_escape) ~ '(,|$)')
+      | list }}
+
+- name: Stop if it isn't there, or more than once
+  ansible.builtin.fail:
+    msg: >-
+      The log disk (serial {{ honeypot_logs_disk_serial }}) isn't on this VM ({{ fw_self_vmid }}) just once,
+      so it can't be grown. Run the logs section again (sudo funhau5-setup logs), then install the honeypot.
+  when: hp_grow_disk | length != 1
+
+- name: Work out its size now (bytes) and the new one
+  ansible.builtin.set_fact:
+    hp_grow_key: "{{ hp_grow_disk[0].key }}"
+    hp_grow_now: >-
+      {%- set m = hp_grow_disk[0].value | regex_search('(^|,)size=([0-9.]+)([KMGT]?)(,|$)', '\\2', '\\3') -%}
+      {%- if m -%}{{ ((m[0] | float) * {'': 1, 'K': 1024, 'M': 1048576, 'G': 1073741824,
+      'T': 1099511627776}[m[1]]) | int }}{%- else -%}0{%- endif -%}
+    hp_grow_to: "{{ (honeypot_logs_disk_gb | int) * 1073741824 }}"
+
+- name: Grow it
+  when: hp_grow_to | int > hp_grow_now | int
+  block:
+    - name: Stop if its size can't be read
+      ansible.builtin.fail:
+        msg: "The log disk's size can't be read from this VM's config ({{ hp_grow_disk[0].value }})."
+      when: hp_grow_now | int == 0
+
+    - name: "Read {{ fw_vm_storage }}'s free space"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ fw_vm_storage }}/status"
+
+    # The Midway counts what is allotted; this checks what is really free,
+    # since a thin pool lets a disk grow past it.
+    - name: Stop if the storage hasn't that much free
+      ansible.builtin.fail:
+        msg: >-
+          The log disk would grow by {{ (((hp_grow_to | int) - (hp_grow_now | int)) / 1073741824) | round(1) }} GiB,
+          but {{ fw_vm_storage }} has only {{ ((pve_data.avail | default(0) | int) / 1073741824) | round(1) }} GiB
+          free and {{ honeypot_logs_grow_spare_gb }} GiB must stay free. Free some space, then try again.
+      when: >-
+        (pve_data.avail | default(0) | int)
+        < (hp_grow_to | int) - (hp_grow_now | int) + (honeypot_logs_grow_spare_gb | int) * 1073741824
+
+    - name: "Grow the log disk to {{ honeypot_logs_disk_gb }} GiB (Proxmox's resize)"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/resize"
+        pve_form:
+          disk: "{{ hp_grow_key }}"
+          size: "{{ honeypot_logs_disk_gb | int }}G"
+
+    - name: Find its device (by its serial)
+      ansible.builtin.command:
+        argv: [lsblk, -d, -n, -r, -o, "NAME,SERIAL"]
+      register: hp_grow_lsblk
+      changed_when: false
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        hp_grow_dev: >-
+          {{ hp_grow_lsblk.stdout_lines | select('match', '^[a-z0-9]+ ' ~ (honeypot_logs_disk_serial | regex_escape) ~ '$')
+          | map('split', ' ') | map('first') | first | default('') }}
+
+    - name: Stop if this VM doesn't see it
+      ansible.builtin.fail:
+        msg: "This VM has no disk with the serial {{ honeypot_logs_disk_serial }}."
+      when: hp_grow_dev == ''
+
+    # The kernel usually notices by itself; a rescan makes sure.
+    - name: Let this VM see the new size
+      ansible.builtin.shell:
+        cmd: "echo 1 > /sys/class/block/{{ hp_grow_dev }}/device/rescan && udevadm settle"
+      changed_when: false
+
+    - name: Wait until it does
+      ansible.builtin.command:
+        argv: [blockdev, --getsize64, "/dev/{{ hp_grow_dev }}"]
+      register: hp_grow_seen
+      until: hp_grow_seen.stdout | int >= hp_grow_to | int
+      retries: 15
+      delay: 2
+      changed_when: false
+
+    - name: Grow the file system
+      ansible.builtin.command:
+        argv: [xfs_growfs, "{{ honeypot_logs_dir }}"]
+      register: hp_grow_fs
+      changed_when: hp_grow_fs.stdout is search('data blocks changed')
+
+    - name: "Grew the log disk to {{ honeypot_logs_disk_gb }} GiB"
+      ansible.builtin.debug:
+        msg: >-
+          The log disk grew from {{ ((hp_grow_now | int) / 1073741824) | round(1) }} GiB
+          to {{ honeypot_logs_disk_gb }} GiB.
+      # Shown in the job's steps, as "Created the guest" is.
+      changed_when: true

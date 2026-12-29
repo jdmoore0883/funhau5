@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# Unbound answers dnsdist only (127.0.0.1), and this container's own
+# lookups. Whether it looks names up itself or forwards them: upstream.conf.
+# Nothing is filtered: the replies are what the honeypots get, and what is
+# logged.
+server:
+    interface: 127.0.0.1
+    port: 53
+    access-control: 127.0.0.0/8 allow
+    do-ip4: yes
+    do-ip6: no
+    prefer-ip6: no
+    hide-identity: yes
+    hide-version: yes
+    qname-minimisation: yes
+    harden-glue: yes
+    harden-dnssec-stripped: yes
+    num-threads: 1
+    msg-cache-size: 4m
+    rrset-cache-size: 8m
+    key-cache-size: 2m
+    neg-cache-size: 1m
+    verbosity: 1

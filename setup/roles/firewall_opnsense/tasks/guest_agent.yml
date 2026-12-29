@@ -1,0 +1,186 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point guest_agent: install and start the hypervisor's guest agent in
+# OPNsense (the plugin os-qemu-guest-agent, from OPNsense's own repository,
+# through the firmware API). The VM's agent setting is the core's part.
+# Results: changed, detail; no requests. Running it again changes nothing.
+#
+# A firmware job runs in the background: the module waits until OPNsense says
+# it is no longer busy, then checks that the plugin is installed. The
+# plugin's settings and service are read from its own API; if that API isn't
+# there, the service is left as the plugin set it up (the core checks that
+# the agent answers).
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Nothing changed yet
+  ansible.builtin.set_fact:
+    opn_ga_changed: false
+    opn_ga_notes: []
+
+- name: Is the plugin installed?
+  ansible.builtin.include_tasks: _plugin_installed.yml
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# opn_ga_installed is set inside.
+- name: Is there a plugin to install?
+  ansible.builtin.set_fact:
+    opn_ga_install: "{{ not opn_ga_installed | bool }}"
+
+- name: Install the plugin
+  when: opn_ga_install | bool
+  block:
+    - name: Wait until no other firmware job runs
+      ansible.builtin.include_tasks: _firmware_wait.yml
+      loop: "{{ range(0, opnsense_firmware_wait_tries | int) | list }}"
+      loop_control:
+        loop_var: opn_fw_try
+      when: not opn_fw_ready | default(false) | bool
+
+    - name: Stop if one still runs
+      ansible.builtin.fail:
+        msg: "The firewall is busy with another firmware job. Try again later. Nothing was changed."
+      when: not opn_fw_ready | bool
+
+    - name: "Install {{ opnsense_agent_plugin }}"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "core/firmware/install/{{ opnsense_agent_plugin }}"
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't start the job
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't start installing {{ opnsense_agent_plugin }}
+          (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) != 'ok'
+
+    - name: The job starts
+      ansible.builtin.set_fact:
+        opn_fw_ready: false
+
+    - name: Wait for the job to finish
+      ansible.builtin.include_tasks: _firmware_wait.yml
+      loop: "{{ range(1, opnsense_firmware_wait_tries | int + 1) | list }}"
+      loop_control:
+        loop_var: opn_fw_try
+      when: not opn_fw_ready | bool
+
+    - name: Read the job's end
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: core/firmware/upgradestatus
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        opn_ga_job: "{{ opn_json.status | default('unknown') }}"
+        opn_ga_log: "{{ opn_json.log | default('') | string | trim | split('\n') | last }}"
+
+    - name: Is the plugin installed now?
+      ansible.builtin.include_tasks: _plugin_installed.yml
+
+    - name: Stop if it isn't
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't install {{ opnsense_agent_plugin }}
+          ({{ 'still busy after ' ~ (opnsense_firmware_wait_tries | int * 5 / 60) | int ~ ' minutes'
+          if not opn_fw_ready | bool else 'job: ' ~ opn_ga_job }}; last log line: {{ opn_ga_log }}).
+          Look at System > Firmware in its web UI.
+      when: not opn_ga_installed | bool
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_ga_changed: true
+        opn_ga_notes: "{{ opn_ga_notes + ['plugin installed'] }}"
+
+- name: Read the plugin's settings
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "{{ opnsense_agent_api }}/settings/get"
+
+# The field is found in the answer, not assumed: a field named "enabled"
+# (any case), one or two sections down (the plugin answers
+# {"qemuguestagent": {"general": {"Enabled": "1", ...}}}).
+- name: Find its on/off field (its path and value)
+  ansible.builtin.set_fact:
+    opn_ga_path: "{{ opn_ga_found[0] | default([]) }}"
+    opn_ga_value: "{{ opn_ga_found[1] | default('') | string }}"
+  vars:
+    opn_ga_found: >-
+      {%- set ns = namespace(f=[]) -%}
+      {%- if opn_status | int == 200 and opn_json is mapping -%}
+      {%- for sec, fields in opn_json.items() if fields is mapping -%}
+      {%- for k, v in fields.items() if ns.f | length == 0 -%}
+      {%- if k | lower == 'enabled' and v is not mapping -%}
+      {%- set ns.f = [[sec, k], v] -%}
+      {%- elif v is mapping -%}
+      {%- for k2, v2 in v.items() if ns.f | length == 0 and k2 | lower == 'enabled' and v2 is not mapping -%}
+      {%- set ns.f = [[sec, k, k2], v2] -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.f }}
+
+- name: Turn the agent's service on
+  when: opn_ga_path | length > 0 and opn_ga_value != '1'
+  block:
+    - name: Save the setting
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "{{ opnsense_agent_api }}/settings/set"
+        opn_method: POST
+        opn_body: >-
+          {%- set ns = namespace(b='1') -%}
+          {%- for part in opn_ga_path | reverse -%}{%- set ns.b = {part: ns.b} -%}{%- endfor -%}
+          {{ ns.b }}
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take the guest agent's setting (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_ga_changed: true
+        opn_ga_notes: "{{ opn_ga_notes + ['service turned on'] }}"
+
+- name: Apply the plugin's settings (starts the service)
+  ansible.builtin.include_tasks: _apply.yml
+  vars:
+    opn_apply_path: "{{ opnsense_agent_api }}/service/reconfigure"
+  when: opn_ga_path | length > 0
+
+- name: Ask for the service's state
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "{{ opnsense_agent_api }}/service/status"
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    opn_ga_state: "{{ (opn_json.status | default('unknown')) if opn_status | int == 200 else 'unknown (no service API)' }}"
+
+- name: Stop if the service is stopped
+  ansible.builtin.fail:
+    msg: "The guest agent is installed in the firewall, but its service is {{ opn_ga_state }}."
+  when: opn_ga_state in ['stopped', 'disabled']
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_ga_changed | bool }}"
+      detail: >-
+        {{ opnsense_agent_plugin }} {{ opn_ga_version }}, service {{ opn_ga_state
+        }}{{ (' (' ~ opn_ga_notes | join(', ') ~ ')') if opn_ga_notes | length > 0 else '' }}
+      requests: []

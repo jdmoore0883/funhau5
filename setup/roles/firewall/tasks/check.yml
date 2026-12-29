@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Once the firewall is ready (and has WAN 2): keep the modules' input for the
+# Midway's runner (the firewall's, and the gatekeeper's under "gatekeeper",
+# with its WAN 1 hairpin rule so a WAN 2 change made in the Midway can bring
+# the gatekeeper's honeypot_wan list up to date), then ask the module for the
+# firewall's status.
+
+- name: Keep the module and its input for the Midway's runner (root only)
+  ansible.builtin.copy:
+    dest: "{{ firewall_core_file }}"
+    content: >-
+      {{ {'module': firewall_module, 'input': fw_check_input, 'operator': funhau5_operator,
+      'gatekeeper': {'module': gatekeeper_module, 'input': gk_check_input,
+      'dns': {'serve': gk_dns.serve},
+      'hairpin': {'segment': 'wan1', 'list': 'honeypot_wan', 'rules': gatekeeper_rules.wan1}}}
+      | to_nice_json(indent=2) }}
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Ask the module for the firewall's status
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_entry: status
+    mc_input: "{{ fw_check_input }}"

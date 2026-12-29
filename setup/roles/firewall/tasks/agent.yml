@@ -1,0 +1,88 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The hypervisor's guest agent in the firewall, so Proxmox can shut it down
+# cleanly and show its addresses. Only for a module with the entry point
+# guest_agent. The core turns the VM's agent setting on (a new VM has it from
+# its build); the module installs and starts the agent inside the firewall.
+# The setting takes effect only at a full stop and start, so an older
+# firewall is restarted once, before the module's call: without the setting
+# the VM has no channel for the agent, and its service can't start. Last, the
+# core checks that the agent answers Proxmox.
+
+- name: Read the firewall VM's settings (current and pending)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/pending"
+
+- name: Is the agent setting on, now or at the next start?
+  ansible.builtin.set_fact:
+    fw_agent_now: "{{ (fw_agent_row.value | default('0') | string) is match('^(enabled=)?1(,|$)') }}"
+    fw_agent_next: >-
+      {{ (fw_agent_row.pending | default(fw_agent_row.value | default('0')) | string) is match('^(enabled=)?1(,|$)')
+      and not (fw_agent_row.delete | default(0) | int > 0) }}
+  vars:
+    fw_agent_row: "{{ pve_data | default([], true) | selectattr('key', 'equalto', 'agent') | first | default({}) }}"
+
+- name: Turn the agent setting on
+  when: not fw_agent_next | bool
+  block:
+    - name: "Set agent: enabled=1 on the firewall VM {{ fw_vmid }}"
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+        pve_form:
+          agent: enabled=1
+
+    - name: "Turned the agent setting on"
+      ansible.builtin.debug:
+        msg: "Turned the guest agent setting on for the firewall VM {{ fw_vmid }}; it takes effect at its next restart."
+      changed_when: true
+
+- name: Restart the firewall so the setting takes effect
+  ansible.builtin.include_tasks: restart.yml
+  vars:
+    fw_restart_why: to turn on the guest agent setting
+  when: not fw_agent_now | bool
+
+- name: Ask the module to install and start the agent
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_entry: guest_agent
+    mc_input: "{{ fw_check_input }}"
+    mc_timeout: "{{ firewall_agent_timeout }}"
+
+- name: Keep what the module did
+  ansible.builtin.set_fact:
+    fw_agent_detail: "{{ fw_results.detail | default('installed') }}"
+
+- name: "Guest agent in the firewall"
+  ansible.builtin.debug:
+    msg: "Guest agent in the firewall: {{ fw_agent_detail }}"
+  changed_when: fw_results.changed | default(false) | bool
+
+- name: Not heard from the agent yet
+  ansible.builtin.set_fact:
+    fw_agent_up: false
+
+- name: Wait for the agent to answer Proxmox (up to two minutes)
+  ansible.builtin.include_tasks: agent_ping.yml
+  loop: "{{ range(0, 24) | list }}"
+  loop_control:
+    loop_var: fw_agent_try
+  when: not fw_agent_up | bool
+
+- name: Stop if it doesn't
+  ansible.builtin.fail:
+    msg: >-
+      The firewall's guest agent doesn't answer Proxmox (VM {{ fw_vmid }}; the module said:
+      {{ fw_agent_detail }}). Check that the VM's QEMU Guest Agent option is on and the
+      agent's service runs in the firewall, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: not fw_agent_up | bool
+
+- name: Note it for the summary
+  ansible.builtin.set_fact:
+    fw_agent_detail: "{{ fw_agent_detail }}; answers Proxmox"

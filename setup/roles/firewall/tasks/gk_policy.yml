@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The gatekeeper's rules (gatekeeper_rules) for LAN 1 and the transit link,
+# WAN 1's forwards to the main server and the management DNS (T-073), brought
+# in step on every run, so a gatekeeper built before a rule, forward or DNS
+# setting changed gets it too. WAN 1's own rule needs WAN 2's address, which
+# only the firewall knows: gk_lists.yml, once the firewall is up. Every
+# change is applied with rollback by the module.
+
+- name: "The gatekeeper's rules: {{ gk_seg }}"
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: apply_policy
+    mc_input: >-
+      {{ gk_check_input | combine({'segment': {'name': gk_seg}, 'lists': {'bogons': firewall_bogons},
+      'rules': {gk_seg: gatekeeper_rules[gk_seg]}}) }}
+  loop: [lan1, transit]
+  loop_control:
+    loop_var: gk_seg
+
+- name: "The gatekeeper's rules"
+  ansible.builtin.debug:
+    msg: "The gatekeeper's rules for LAN 1 and the transit link: in place."
+
+- name: Ask the gatekeeper to forward WAN 1's ports to the main server
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: expose
+    mc_input: >-
+      {{ gk_check_input | combine({'forwards': gatekeeper_forwards,
+      'change': gatekeeper_forwards | map('dict2items')
+      | map('selectattr', 'key', 'in', ['name', 'from']) | map('items2dict') | list}) }}
+
+- name: "Forwards on WAN 1"
+  ansible.builtin.debug:
+    msg: "Forwards on WAN 1: {{ fw_results.detail | default('in step') }}"
+  changed_when: fw_results.changed | default(false) | bool
+
+- name: Keep WAN 1's forwards for the Midway (what each reaches, no secrets)
+  ansible.builtin.copy:
+    dest: "{{ gatekeeper_forwards_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: >-
+      {{ {'forwards': gk_wan1_list | from_json} | to_nice_json(indent=2) }}
+  vars:
+    # Built as JSON text (a string: ansible-core 2.19 doesn't turn it into a
+    # list), so it is parsed back before the file is written.
+    gk_wan1_list: >-
+      [{% for f in gatekeeper_forwards %}{{ {'name': f.name, 'protocol': f.protocol, 'port': f.port,
+      'target': 'main' if f.to == firewall_lan1_main else ('host' if f.to == firewall_lan1_host else 'other'),
+      'to_port': f.to_port} | to_json }}{{ ',' if not loop.last }}{% endfor %}]
+
+- name: Ask the gatekeeper to resolve names for LAN 1 and the transit link
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: set_dns
+    mc_input: "{{ gk_check_input | combine({'dns': gk_dns}) }}"
+
+- name: "Management DNS"
+  ansible.builtin.debug:
+    msg: "Management DNS: {{ fw_results.detail | default('in step') }}"
+  changed_when: fw_results.changed | default(false) | bool

@@ -1,0 +1,31 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A button that asks first, in the page's popup (the dialog in base.html;
+    app.js opens it). What the popup shows is the macro's body, inside a form
+    that posts to `action`, with Cancel and `confirm` buttons below it:
+
+      {% from "parts/prompt.html" import prompt with context %}
+      {% call prompt("Reset", "Reset it?", url, "Yes, reset") %}
+        <p>What happens.</p>
+      {% endcall %}
+
+    The body is kept in a template beside its button and copied into the popup
+    when the button is pressed, so the page can refresh the button's part
+    (e.g. the front page every 5 seconds) without closing an open popup.
+    Import it with context: the form takes the session's CSRF token. #}
+{%- macro prompt(label, title, action, confirm, danger=true, hint=none, button_class="button button-quiet") %}
+<span class="prompt">
+  <button class="{{ button_class }}" type="button" data-prompt aria-haspopup="dialog"{% if hint %} title="{{ hint }}"{% endif %}>{{ label }}</button>
+  <template>
+    <form class="prompt-form" method="post" action="{{ action }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <h2 class="prompt-title" id="prompt-title">{{ title }}</h2>
+      {{- caller() }}
+      <div class="prompt-actions">
+        <button class="button button-quiet" type="button" data-prompt-close>Cancel</button>
+        <button class="button{% if danger %} button-danger{% endif %}" type="submit">{{ confirm }}</button>
+      </div>
+    </form>
+  </template>
+</span>
+{%- endmacro %}

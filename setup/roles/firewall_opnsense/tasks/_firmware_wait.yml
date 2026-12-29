@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, guest_agent's loop): one look at whether
+# OPNsense's firmware is busy with a job. In: opn_fw_try (no pause before
+# try 0). Out: opn_fw_ready.
+#
+# Ansible decides which repeats of a looped include run before the first one
+# does, so the loop's own "when" can't end it early: each repeat checks for
+# itself and, once opn_fw_ready is set, does nothing (no call, no pause).
+
+- name: Look once more, if still needed
+  when: not opn_fw_ready | default(false) | bool
+  block:
+    - name: "Wait a moment before looking again ({{ opn_fw_try }})"
+      ansible.builtin.pause:
+        seconds: 5
+      when: opn_fw_try | int > 0
+
+    - name: Ask OPNsense whether a firmware job runs
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: core/firmware/running
+
+    - name: Is it free?
+      ansible.builtin.set_fact:
+        opn_fw_ready: "{{ opn_status | int == 200 and (opn_json.status | default('') | lower | trim) != 'busy' }}"

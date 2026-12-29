@@ -1,0 +1,13 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- What needs attention on this row, and what to do (attention.py). #}
+{%- if row.attention %}
+<div class="panel attention" aria-label="Needs attention">
+  {%- for a in row.attention %}
+  <div>
+    <p><span class="alert-mark" aria-hidden="true">!</span> <strong>{{ a.what }}</strong></p>
+    {%- if a.do %}<p>{{ a.do }}</p>{% endif %}
+  </div>
+  {%- endfor %}
+</div>
+{%- endif %}

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# Only the main server logs in here, with its keys: as {{ resolver_user }} (setup), and
+# as {{ resolver_stream_user }} (the log stream: its key runs one command, nothing else).
+ListenAddress {{ resolver_address }}
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowUsers {{ resolver_user }} {{ resolver_stream_user }}
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no
+PermitTunnel no

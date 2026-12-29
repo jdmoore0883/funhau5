@@ -1,0 +1,72 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point build: the gatekeeper's first-boot files, from the core's
+# neutral description. Talks to nothing. OpenWrt's rootfs has no settings
+# until its first boot generates them, so the settings go in as a script in
+# /etc/uci-defaults/, which OpenWrt runs once, after that, and then deletes:
+# network (one interface per segment, IPv6 off), the firewall (zones, lists,
+# rules, forwards), uhttpd (HTTPS on the management address only, with our
+# certificate), rpcd (the module's login with a narrow access list, the
+# operator's login, and a plugin that sets only its password: set_login), root's password, SSH off, no DHCP server.
+# In (from the core): funhau5_input (firewall, segments, lists, rules,
+# forwards, logins, api, files) and the certificate and its key in in/.
+# Leaves in out/: the files to put in the container's root file system
+# before its first start, and results.yml listing them.
+
+- name: Run build
+  ansible.builtin.include_tasks: _run.yml
+  vars:
+    ow_entry: build
+    ow_args: ["{{ funhau5_handover }}/out"]
+
+- name: Check what build needs from the core
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.files.certificate is defined
+      - funhau5_input.files.private_key is defined
+    fail_msg: build needs the certificate and its key in in/ (files.certificate, files.private_key).
+    quiet: true
+
+- name: Hand over the certificate and its key
+  ansible.builtin.copy:
+    src: "{{ funhau5_handover }}/in/{{ item.src }}"
+    dest: "{{ ow_out }}/{{ item.dest }}"
+    mode: "0600"
+    remote_src: true
+  loop:
+    - {src: "{{ funhau5_input.files.certificate }}", dest: uhttpd.crt}
+    - {src: "{{ funhau5_input.files.private_key }}", dest: uhttpd.key}
+  no_log: true
+
+- name: Hand over the module's access list and its rpcd plugin (set_login)
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ ow_out }}/{{ item }}"
+    mode: "0600"
+  loop: [acl.json, rpcd-funhau5.uc]
+
+- name: Checksum the files
+  ansible.builtin.stat:
+    path: "{{ ow_out }}/{{ item.name }}"
+    checksum_algorithm: sha512
+  loop: "{{ openwrt_rootfs_files }}"
+  register: ow_sums
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ ow_out }}/results.yml"
+    mode: "0600"
+    content: "{{ ow_results | to_nice_yaml(indent=2) }}"
+  vars:
+    ow_results:
+      files: >-
+        {%- set ns = namespace(f=[]) -%}
+        {%- for f in openwrt_rootfs_files -%}
+        {%- set ns.f = ns.f + [f | combine({'content': 'file', 'attach': 'rootfs',
+          'sha512': ow_sums.results[loop.index0].stat.checksum})] -%}
+        {%- endfor -%}
+        {{ ns.f }}
+      guest_settings: {}
+      requests: []

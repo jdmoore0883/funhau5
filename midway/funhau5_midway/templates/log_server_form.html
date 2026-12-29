@@ -1,0 +1,23 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A log server's settings: the type's own form (syslog for now). #}
+{% extends "base.html" %}
+{% block title %}{{ server.name if server else 'New log server' }}{% endblock %}
+{% block content %}
+<section class="section">
+  <p class="sub"><a href="{{ url_for('main.log_servers') }}">Log servers</a></p>
+  <h1 class="heading">{{ server.name if server else 'New log server' }}: {{ kind.title }}</h1>
+  {%- for e in errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+  <div class="panel">
+    <form method="post" enctype="multipart/form-data" class="form" action="{{ url_for('main.log_server_edit', server_id=server.id) if server else url_for('main.log_server_new') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      {%- if not server %}<input type="hidden" name="type" value="{{ kind.name }}">{% endif %}
+      <label for="f-name">Name</label>
+      <input id="f-name" name="name" value="{{ name }}" maxlength="40" required autocomplete="off" placeholder="SIEM">
+      {%- include "parts/log_server_" ~ kind.name ~ ".html" %}
+      <button class="button" type="submit">{{ 'Save' if server else 'Add it' }}</button>
+    </form>
+  </div>
+  {%- if not server %}<p class="sub">It starts switched on, with no sources: switch on the ones to send on the Log servers page.</p>{% endif %}
+</section>
+{% endblock %}

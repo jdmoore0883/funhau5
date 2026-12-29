@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Manifest of the DNS resolver: what the core needs to know to stream its
+# log, in the same fields as a honeypot module's manifest (kind service:
+# built by Stage 2 and always on, not a honeypot).
+
+name: resolver
+kind: service
+title: DNS resolver
+description: >-
+  Answers the honeypots' DNS queries and logs every lookup: which honeypot
+  asked, for what, and the answer it got.
+
+# The log files the main server streams. type dns: one JSON line per lookup,
+# as resolver_guest's dnslog writes it (the core's parser knows its fields).
+# The full record (dnstap) stays in the resolver.
+logs:
+  - path: /var/log/dnslog/queries.log
+    format:
+      type: dns
+ssh_server: openssh
+ssh_port: 22
+
+# How long the main server keeps them (the same as a honeypot's default).
+logs_retention:
+  days: 30
+  bytes: 1073741824

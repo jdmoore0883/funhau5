@@ -1,0 +1,111 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Runs every time, before any section: setup's own folder (each section's
+# summary), the secrets folder readable by root and the funhau5 group only,
+# and cloud-init off with its copies of the first-boot data deleted (they hold
+# the Proxmox token, and cloud-init rewrites them at every boot while it is
+# on). The network file cloud-init wrote stays in place.
+
+- name: Add the secrets group
+  ansible.builtin.group:
+    name: "{{ funhau5_secrets_group }}"
+    system: true
+
+- name: Add /etc/funhau5
+  ansible.builtin.file:
+    path: /etc/funhau5
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Add setup's own folder (summaries; no secrets)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ funhau5_setup_dir | dirname }}"
+    - "{{ funhau5_setup_dir }}"
+
+- name: Lock down the secrets folder
+  ansible.builtin.file:
+    path: "{{ funhau5_secrets_dir }}"
+    state: directory
+    owner: root
+    group: "{{ funhau5_secrets_group }}"
+    mode: "0750"
+
+- name: Find the secrets
+  ansible.builtin.find:
+    paths: "{{ funhau5_secrets_dir }}"
+    file_type: file
+  register: first_setup_secrets
+  no_log: true
+
+# SSH private keys stay owner-only: ssh refuses a key the group can read.
+- name: Lock down each secret
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: "{{ funhau5_secrets_group }}"
+    mode: "{{ '0600' if item.path | basename in funhau5_secrets_owner_only else '0640' }}"
+  loop: "{{ first_setup_secrets.files }}"
+  no_log: true
+
+- name: Look for cloud-init
+  ansible.builtin.stat:
+    path: /etc/cloud
+  register: first_setup_cloud_dir
+
+- name: Turn cloud-init off
+  when: first_setup_cloud_dir.stat.exists
+  block:
+    - name: See whether cloud-init is already off
+      ansible.builtin.stat:
+        path: "{{ cloud_init_disabled_flag }}"
+      register: first_setup_cloud_flag
+
+    - name: Ask cloud-init whether it is still busy
+      ansible.builtin.command: cloud-init status
+      register: first_setup_cloud_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: not first_setup_cloud_flag.stat.exists
+
+    - name: Stop if cloud-init is still busy with the first boot
+      ansible.builtin.fail:
+        msg: cloud-init is still busy with the first boot. Wait a few minutes, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when:
+        - not first_setup_cloud_flag.stat.exists
+        - "'status: running' in first_setup_cloud_status.stdout | default('')"
+
+    - name: Turn cloud-init off
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ cloud_init_disabled_flag }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Find cloud-init's copies of the first-boot data
+      ansible.builtin.find:
+        paths: /var/lib/cloud/instances
+        patterns: "{{ cloud_init_copies }}"
+        recurse: true
+        depth: 2
+      register: first_setup_cloud_copies
+
+    - name: Delete cloud-init's copies of the first-boot data (they held the Proxmox token)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ first_setup_cloud_copies.files }}"
+      loop_control:
+        label: "{{ item.path }}"

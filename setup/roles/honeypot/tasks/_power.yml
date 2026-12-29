@@ -1,0 +1,25 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Start the guest, or shut it down (cleanly, then stopped if it takes too
+# long). In: hp_vmid, hp_power (start or shutdown).
+
+- name: "Start the guest {{ hp_vmid }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/start"
+  when: hp_power == 'start'
+
+- name: "Shut the guest {{ hp_vmid }} down"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/shutdown"
+    pve_form:
+      timeout: "{{ honeypot_shutdown_timeout }}"
+      forceStop: 1
+  when: hp_power == 'shutdown'

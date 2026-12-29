@@ -1,0 +1,10 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The log disk's allotments (storage.ledger's "logs" entry, T-075): what the
+    log folders take of it, and what is left to allot. #}
+{%- macro booking_line(b) %}
+<p class="sub">
+  {%- if b %}Log folders and exports take {{ b.allotted | nbytes }} of the {{ b.total | nbytes }} log disk (each folder: its size, plus {{ b.raw | nbytes }} for raw files not yet parsed, plus its export cache); {{ b.reserve | nbytes }} is kept in reserve, {{ ([b.available, 0] | max) | nbytes }} is left to allot. <a href="{{ url_for('main.host_page') }}#logs">Details</a>.
+  {%- else %}The log disk's size can't be read.{% endif %}
+</p>
+{%- endmacro %}

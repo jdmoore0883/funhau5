@@ -1,0 +1,81 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Manifest of the Portspoof honeypot module: what the core needs to know
+# without knowing Portspoof (module-contract.md). The core creates the guest
+# and its segment; the module's build entry point sets it up from the inside.
+
+name: honeypot_portspoof
+kind: honeypot
+title: Portspoof
+# Shown on the honeypot's page in the Midway (plain text, at most 600 characters).
+description: >-
+  Answers on every TCP port with a made-up service banner, so port scans of
+  WAN 2 find thousands of open services. Logs each probe: time, source
+  address and port.
+version: 0.1.0
+entry_points: [build]
+
+# Offers to take WAN 2's catch-all: every TCP port no other honeypot uses,
+# each forwarded to the same port on the guest.
+catch_all: true
+
+# The guest the core creates (guests.md): an unprivileged container from
+# Proxmox's Debian 13 standard template.
+guest:
+  type: lxc
+  template: debian-13-standard
+  cores: 1
+  memory: 256
+  swap: 0
+  disk_gb: 2
+  # Its name in Proxmox (the user may change it at create); never seen inside.
+  default_name: h4ll0fm1rr0r5
+  # The hostname inside is picked from these (no trace of the project).
+  hostnames: [fileserver, nas01, srv-backup, intranet, web-01, mail]
+  # Its NIC's vendor OUIs, fitting a small server (plus three random bytes).
+  ouis: ["00:25:90", "0C:C4:7A", "00:14:22", "3C:D9:2B"]
+
+# What its build needs: the internet (out through WAN 2) for the source and
+# packages; how long the core lets it run (seconds); its memory while it
+# builds (MB: apt and the compiler need more than it keeps afterwards).
+build:
+  internet: true
+  memory: 1024
+  timeout: 1800
+
+# Once built: may it reach the internet (and get DNS replies)? A starting
+# value: the Midway has a switch per honeypot. No if this line isn't there.
+# Private and internal ranges (bogons) are always blocked, whatever it says.
+internet: false
+
+# The log files the main server streams (in this order), each with its
+# format for the core's parser (data, not code: a regex with named groups
+# time, src, sport, port, detail; or JSON lines with field names), and the
+# SSH server that serves them: openssh (the default) or dropbear, on
+# ssh_port (22 if not given). Only the main server reaches it; every other
+# source gets Portspoof on that port too. Portspoof logs one line per
+# connection, e.g. "1765800000 # Service_probe # SIGNATURE_SEND #
+# source_ip:192.0.2.7 # dst_port:443" (no source port).
+logs:
+  - path: /var/log/netsvc/connections.log
+    transport: tcp
+    format:
+      type: regex
+      time: epoch
+      pattern: >-
+        ^(?P<time>[0-9]{1,12}) # Service_probe # SIGNATURE_SEND #
+        source_ip:(?P<src>[0-9A-Fa-f.:]{1,45}) # dst_port:(?P<port>[0-9]{1,5})$
+ssh_server: openssh
+ssh_port: 22
+
+# Health check, run by the core from the main server once the guest is up:
+# every port listed accepts a connection, and at least `banners` of them
+# send something within `timeout` seconds (Portspoof holds some ports
+# silent on purpose). Not the SSH port: from the main server, that is the
+# SSH server.
+health:
+  tcp_ports: [21, 23, 25, 80, 110, 443, 3306, 8080]
+  banners: 1
+  timeout: 8

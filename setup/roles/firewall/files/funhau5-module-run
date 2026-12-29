@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-module-run: runs one entry point of a module as the module's own
+# user, in a fresh, private handover folder that is deleted at the end,
+# whether the entry point worked or not. The module's name says its kind,
+# and the kind alone picks the user, the folder and the runner's playbook
+# (a fixed table below; any other name is refused):
+#   firewall_*  as stagemanager, from /opt/funhau5/modules/firewall
+#   honeypot_*  as rigger, from /opt/funhau5/modules/honeypot (the entry
+#               point runs against the guest, over SSH with the key the
+#               core passes in)
+# Run by the core, as root:
+#
+#   funhau5-module-run MODULE ENTRY_POINT INPUT_DIR [OUTPUT_DIR]
+#
+#   MODULE       the module's role, e.g. firewall_opnsense, honeypot_portspoof
+#   ENTRY_POINT  one of its task files, e.g. build (names starting with _ are
+#                the module's own helpers and can't be called)
+#   INPUT_DIR    input.yml, plus any files the entry point reads; copied to
+#                <handover>/in/, readable by the module's user only
+#   OUTPUT_DIR   optional, a folder of root's: everything the entry point left
+#                in <handover>/out/ is copied there (links are not followed)
+#
+# The entry point writes its results file to <handover>/out/results.yml. On
+# success this prints that file (nothing if there is none). The module's
+# Ansible log is added to the file named by FUNHAU5_LOG, if set.
+# Exit status: the entry point's (ansible-playbook's); 2 for a usage error.
+
+set -Eeuo pipefail
+export LC_ALL=C.UTF-8
+
+readonly BASE="/opt/funhau5"
+readonly HANDOVERS="/run/funhau5-handover"
+
+die() {
+  printf 'funhau5-module-run: %s\n' "$*" >&2
+  exit 2
+}
+
+# A regular file, not a link (the module's user may have made either).
+plain_file() { [[ -f $1 && ! -L $1 ]]; }
+
+((EUID == 0)) || die "run it as root."
+(($# == 3 || $# == 4)) || die "usage: funhau5-module-run MODULE ENTRY_POINT INPUT_DIR [OUTPUT_DIR]"
+module=$1 entry=$2 indir=$3 outdir=${4:-}
+[[ $module =~ ^[a-z][a-z0-9_]*$ ]] || die "not a module name: $module"
+case $module in
+  firewall_?*)
+    MODULE_USER=stagemanager
+    MODULES="$BASE/modules/firewall"
+    RUNNER="$BASE/lib/module-run.yml"
+    ;;
+  honeypot_?*)
+    MODULE_USER=rigger
+    MODULES="$BASE/modules/honeypot"
+    RUNNER="$BASE/lib/honeypot-run.yml"
+    ;;
+  *) die "not a firewall_ or honeypot_ module: $module" ;;
+esac
+readonly MODULE_USER MODULES RUNNER
+[[ $entry =~ ^[a-z][a-z0-9_]*$ ]] || die "not an entry point name: $entry"
+plain_file "$MODULES/$module/tasks/$entry.yml" || die "module $module has no entry point $entry."
+plain_file "$indir/input.yml" || die "no input.yml in $indir."
+[[ -z $outdir || -d $outdir ]] || die "no folder $outdir."
+group=$(id -gn "$MODULE_USER" 2>/dev/null) || die "no user $MODULE_USER."
+
+install -d -m 0711 -o root -g root "$HANDOVERS"
+handover=$(mktemp -d "$HANDOVERS/$entry.XXXXXX")
+trap 'rm -rf "$handover"' EXIT
+chown "$MODULE_USER:$group" "$handover"
+chmod 0700 "$handover"
+install -d -m 0700 -o "$MODULE_USER" -g "$group" "$handover/in" "$handover/out" "$handover/home"
+cp -R --no-dereference "$indir/." "$handover/in/"
+chown -R "$MODULE_USER:$group" "$handover/in"
+chmod -R u=rX,go= "$handover/in"
+
+rc=0
+cd "$handover"
+# shellcheck disable=SC2024 # root writes the output file, on purpose
+sudo -u "$MODULE_USER" -- env -i \
+  PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 \
+  HOME="$handover/home" \
+  ANSIBLE_CONFIG="$BASE/lib/ansible.cfg" \
+  ANSIBLE_ROLES_PATH="$MODULES" \
+  ANSIBLE_LOG_PATH="$handover/module.log" \
+  ANSIBLE_LOCAL_TEMP="$handover/home/.ansible/tmp" \
+  ANSIBLE_REMOTE_TEMP="$handover/home/.ansible/tmp" \
+  ansible-playbook "$RUNNER" \
+  -e "@$handover/in/input.yml" \
+  -e "funhau5_module=$module" \
+  -e "funhau5_entry_point=$entry" \
+  -e "funhau5_handover=$handover" \
+  >"$handover/output.txt" 2>&1 || rc=$?
+cd /
+
+if [[ -n ${FUNHAU5_LOG:-} ]] && plain_file "$handover/module.log"; then
+  {
+    printf '%s ---- module %s, entry point %s, as %s (exit %s) ----\n' \
+      "$(date '+%F %T')" "$module" "$entry" "$MODULE_USER" "$rc"
+    cat "$handover/module.log"
+    printf '%s ---- end of module %s, entry point %s ----\n' "$(date '+%F %T')" "$module" "$entry"
+  } >>"$FUNHAU5_LOG"
+fi
+
+if ((rc != 0)); then
+  printf 'funhau5-module-run: %s %s failed (exit %s). Its last lines:\n' "$module" "$entry" "$rc" >&2
+  if plain_file "$handover/output.txt"; then tail -n 40 "$handover/output.txt" >&2; fi
+  exit "$rc"
+fi
+
+if [[ -n $outdir ]]; then
+  cp -R --no-dereference "$handover/out/." "$outdir/"
+  chown -R root:root "$outdir"
+fi
+if plain_file "$handover/out/results.yml"; then cat "$handover/out/results.yml"; fi
+exit 0

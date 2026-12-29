@@ -1,0 +1,35 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point wait_ready: one check whether OPNsense answers with our API key
+# (the core calls it again until it is ready). Results: ready (true/false),
+# fatal (set when waiting longer can't help), detail.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Ask OPNsense for its version
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: diagnostics/system/system_information
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      ready: "{{ opn_status | int == 200 }}"
+      fatal: >-
+        {{ ('OPNsense at ' ~ opn_api.FIREWALL_HOST ~ ' shows a different certificate than the one made for it. Stopping.')
+        if opn_wrong_cert | bool else
+        (('OPNsense at ' ~ opn_api.FIREWALL_HOST ~ ' refused the API key (' ~ funhau5_input.api.key_file ~ ').'
+        ~ ' Was the firewall VM built by an earlier run? Remove it in Proxmox, then run Stage 2 again.')
+        if opn_status | int in [401, 403] else '') }}
+      detail: >-
+        {{ ((opn_json.versions | default([]) | join('; ')) if opn_status | int == 200
+        else ('no answer yet' if opn_status | int == -1 else 'HTTP ' ~ opn_status))
+        ~ ((' (' ~ opn_note ~ ')') if opn_note | length > 0 else '') }}
+      requests: []

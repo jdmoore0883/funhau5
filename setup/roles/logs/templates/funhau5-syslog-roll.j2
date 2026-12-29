@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Run by rsyslog when the firewall's log file reaches its size limit
+# (written by Stage 2): the file is moved to .1, uncompressed, replacing the
+# older one, and rsyslog starts a new file. The firewall log's stream reads
+# the rest of the .1 file before moving on, as it does for a honeypot's log.
+set -eu
+mv -f -- '{{ logs_syslog_file }}' '{{ logs_syslog_file }}.1'

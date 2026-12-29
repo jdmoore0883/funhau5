@@ -1,0 +1,111 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Honeypot segments (the core's part): one /30 per honeypot, its own bridge,
+# and a NIC on the firewall (neutral-description.md). Nothing here is
+# specific to one firewall: the firewall module's add_segment and
+# remove_segment do the firewall's side.
+
+# Where Stage 2 installs the core's playbooks, for the Midway's root runner.
+segment_core_dir: /opt/funhau5/core
+
+# Names: HP01 ... HP99 (decided 2026-12-11). The core passes them to the
+# firewall module in lower case (hp01); the module shows them in capitals.
+segment_max: 99
+# Proxmox is the record: a segment's bridge carries "Funhau5 HP01" as its
+# comment. A removed segment's bridge and firewall NIC are kept as a spare
+# (NIC link down) and reused by the next segment: removing a NIC from the
+# middle would renumber the firewall's later NICs after its next restart.
+segment_bridge_comment: Funhau5
+segment_spare_comment: Funhau5 spare
+
+# Addresses: the n-th segment (HP01 is 1) is the n-th /30 of 198.18.0.0/15:
+# network 198.18.0.(4n-4), the firewall the first address, the honeypot the
+# second.
+segment_zone_base: 198.18.0.0
+segment_prefix: 30
+
+# The honeypots' DNS resolver, as Stage 2's resolver section recorded it
+# (its address): every plain DNS query from a honeypot is redirected there.
+segment_resolver_core_file: /etc/funhau5/resolver/core.json
+
+# Encrypted DNS ports always blocked from honeypots, so clients fall back to
+# plain DNS, which is redirected (DNS over TLS and DNS over QUIC; decided
+# 2026-12-14, honeypot-dns-capture.md).
+segment_blocked_dns_ports: [853]
+
+# DNS over HTTPS looks like any other HTTPS, so only known servers can be
+# blocked, by address, on port 443 (TCP and UDP): the list the Midway
+# downloads (doh.yml keeps it in the file), and always the ones below: the
+# big public ones, so the rule is there from the first segment on, and
+# Cloudflare's, which the lists leave out because they are in its shared
+# ranges (these addresses serve DNS only, no customers' sites).
+segment_doh_file: /etc/funhau5/firewall/doh-servers.json
+segment_doh_port: 443
+segment_doh_servers:
+  - 1.0.0.1
+  - 1.0.0.2
+  - 1.0.0.3
+  - 1.1.1.1
+  - 1.1.1.2
+  - 1.1.1.3
+  - 104.16.248.249
+  - 104.16.249.249
+  - 162.159.61.3
+  - 162.159.61.4
+  - 172.64.41.3
+  - 172.64.41.4
+  - 8.8.4.4
+  - 8.8.8.8
+  - 9.9.9.9
+  - 9.9.9.10
+  - 9.9.9.11
+  - 149.112.112.9
+  - 149.112.112.10
+  - 149.112.112.11
+  - 149.112.112.112
+  - 94.140.14.14
+  - 94.140.15.15
+  - 146.112.41.2
+  - 208.67.220.220
+  - 208.67.222.222
+
+# A Proxmox VM has at most 32 NICs (net0 ... net31).
+segment_nic_limit: 32
+
+# The firewall's NIC on each segment gets a real router vendor's OUI
+# (router-ouis.md; decided 2026-12-11). Leaning: one OUI per install, taken
+# from the segments already there, else picked here at random, plus three
+# random bytes per NIC.
+segment_router_ouis:
+  - "00:00:0C"
+  - "00:01:42"
+  - "00:05:85"
+  - "00:10:DB"
+  - "00:18:82"
+  - "00:1E:10"
+  - "00:1C:73"
+  - "18:9C:E1"
+  - "00:01:30"
+  - "00:04:96"
+  - "00:09:0F"
+  - "04:01:A1"
+  - "00:1B:17"
+  - "00:86:9C"
+  - "00:12:C1"
+  - "00:1C:7F"
+  - "00:06:B1"
+  - "00:17:C5"
+  - "00:0C:42"
+  - "04:F4:1C"
+  - "00:15:6D"
+  - "00:27:22"
+  - "00:09:5B"
+  - "00:0F:B5"
+  - "00:0A:EB"
+  - "00:14:78"
+  - "00:13:49"
+  - "00:19:CB"
+  - "00:0C:6E"
+  - "00:0E:A6"

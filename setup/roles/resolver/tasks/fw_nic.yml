@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall's NIC on the DNS bridge: found by its bridge, else added at
+# the next free netN with a new MAC. The firewall sees it after a restart
+# (the module asks for one if it needs it).
+# Out: rs_fw_nic (its number), rs_fw_mac.
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Find the firewall's NIC on the DNS bridge
+  ansible.builtin.set_fact:
+    rs_fw_cfg: "{{ pve_data }}"
+    rs_fw_netn: >-
+      {{ pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$')
+      | selectattr('value', 'search', 'bridge=' ~ rs_bridge ~ '(,|$)')
+      | map(attribute='key') | first | default('') }}
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# rs_fw_netn is set inside, which would skip the rest of the block.
+- name: Is there a NIC to add?
+  ansible.builtin.set_fact:
+    rs_add_nic: "{{ rs_fw_netn == '' }}"
+
+- name: Add the NIC
+  when: rs_add_nic | bool
+  block:
+    - name: Pick its place and MAC
+      ansible.builtin.set_fact:
+        rs_fw_netn: >-
+          {{ range(0, 32) | map('string') | map('regex_replace', '^', 'net')
+          | reject('in', rs_fw_cfg.keys() | list) | first }}
+        rs_fw_mac: >-
+          {{ '%s:%02X:%02X:%02X' | format(resolver_fw_mac_prefix, 256 | random, 256 | random, 256 | random) }}
+
+    - name: Stop if the NICs before it aren't all there
+      ansible.builtin.fail:
+        msg: >-
+          The firewall VM {{ fw_vmid }} has a gap in its NICs before {{ rs_fw_netn }}, so the firewall
+          would number the new one differently. Fix its NICs in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: >-
+        rs_fw_cfg.keys() | select('match', '^net[0-9]+$') | list | length
+        != rs_fw_netn | regex_replace('^net', '') | int
+
+    - name: "Add the NIC ({{ rs_fw_netn }}, {{ rs_bridge }})"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+        pve_form: "{{ {rs_fw_netn: 'virtio=' ~ rs_fw_mac ~ ',bridge=' ~ rs_bridge} }}"
+
+    - name: "Added the firewall's DNS NIC"
+      ansible.builtin.debug:
+        msg: "Added the firewall's NIC on segment DNS: {{ rs_fw_netn }}, MAC {{ rs_fw_mac }}, on {{ rs_bridge }}."
+      changed_when: true
+
+- name: Keep the NIC's number and MAC
+  ansible.builtin.set_fact:
+    rs_fw_nic: "{{ rs_fw_netn | regex_replace('^net', '') | int }}"
+    rs_fw_mac: >-
+      {{ rs_fw_mac | default(rs_fw_cfg[rs_fw_netn] | default('') | regex_findall('^[a-z0-9]+=([0-9A-Fa-f:]{17})')
+      | first | default('')) }}

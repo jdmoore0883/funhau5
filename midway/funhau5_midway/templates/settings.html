@@ -1,0 +1,99 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+{%- from "parts/booking.html" import booking_line %}
+<section class="section">
+  <h1 class="heading">Settings</h1>
+  <div class="panel" id="retention">
+    <h2 class="subheading">Log retention for new honeypots</h2>
+    <p class="muted">Used when a honeypot is created, unless its module sets its own. A honeypot's own retention changes on its page, or on its logs' page (kept logs too).</p>
+    {%- for e in errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    {%- if saved == 'retention' %}<p class="sub">Saved: new honeypots get this retention.</p>{% endif %}
+    <form method="post" action="{{ url_for('main.settings_retention') }}" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="d-days">Days</label>
+      <input id="d-days" class="input-small" name="days" value="{{ keep.days }}" inputmode="numeric" required pattern="[0-9]{1,4}" title="{{ limits.days.start }} to {{ limits.days.stop - 1 }}">
+      <label for="d-size">Size (MiB)</label>
+      <input id="d-size" class="input-small" name="size" value="{{ keep.mib if keep.mib is defined else keep.bytes // 1048576 }}" inputmode="numeric" required pattern="[0-9]{1,7}" title="{{ limits.mib.start }} to {{ '{:,}'.format(limits.mib.stop - 1) }}">
+      <button class="button" type="submit">Save</button>
+    </form>
+    {{ booking_line(booking) }}
+  </div>
+  <div class="panel" id="password">
+    <h2 class="subheading">Your password</h2>
+    <p class="muted">One password for the main server (SSH, the desktop and this page), the firewall, the gatekeeper and Proxmox. Changed here, or with passwd on the main server; the firewalls get it within a minute. Changing it logs out your other sessions.</p>
+    {%- for e in password_errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    {%- if saved == 'password' %}<p class="sub">Your password is changed.</p>{% endif %}
+    <form method="post" action="{{ url_for('main.settings_password') }}#password" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="text" name="user" value="{{ user }}" autocomplete="username" hidden>
+      <label for="p-current">Current password</label>
+      <input id="p-current" type="password" name="current" required maxlength="1024" autocomplete="current-password">
+      <label for="p-new">New password</label>
+      <input id="p-new" type="password" name="new" required minlength="{{ password_limits[0] }}" maxlength="{{ password_limits[1] }}" autocomplete="new-password">
+      <label for="p-again">New password again</label>
+      <input id="p-again" type="password" name="again" required minlength="{{ password_limits[0] }}" maxlength="{{ password_limits[1] }}" autocomplete="new-password">
+      <p class="sub">{{ password_limits[0] }} to {{ password_limits[1] }} characters, with no space at either end.</p>
+      <button class="button" type="submit">Change your password</button>
+    </form>
+    {%- include "parts/logins.html" %}
+  </div>
+  <div class="panel" id="dns">
+    <h2 class="subheading">Management DNS</h2>
+    <p class="muted">The gatekeeper answers DNS for the main server, the firewall and everything else on the management side, and asks these servers in turn. The honeypots have their own resolver, set on its page.</p>
+    {%- if dns_job %}<p class="sub"><a href="{{ url_for('main.job_detail', job_id=dns_job.id) }}">A change is {{ 'running' if dns_job.state == 'running' else 'waiting' }}</a>.</p>{% endif %}
+    <p class="sub">Now:
+      {%- if dns.mode == 'set' %} {{ dns.servers | join(', ') }} (your own)
+      {%- elif dns.mode == 'wan1' %} {{ dns.uplink_servers | join(', ') if dns.uplink_servers else 'none yet' }} (from WAN 1's DHCP)
+      {%- else %} not known yet: the gatekeeper hasn't been checked{% endif %}</p>
+    {%- for e in dns_errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    {%- set mode = dns_form.mode if dns_form else (dns.mode or 'wan1') %}
+    <form method="post" action="{{ url_for('main.settings_dns') }}#dns" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <fieldset class="choice">
+        <legend class="sub">Ask:</legend>
+        <label><input type="radio" name="mode" value="wan1" required{{ ' checked' if mode == 'wan1' }}> The servers WAN 1 gets by DHCP (your router's)</label>
+        <label><input type="radio" name="mode" value="set" required{{ ' checked' if mode == 'set' }}> These servers</label>
+      </fieldset>
+      <label for="dns-servers">Up to 3 IPv4 addresses, separated by spaces or commas</label>
+      <input id="dns-servers" name="servers" value="{{ dns_form.servers if dns_form else dns.servers | join(', ') }}" placeholder="9.9.9.9, 149.112.112.112" maxlength="200" autocomplete="off">
+      <button class="button" type="submit"{{ ' disabled' if dns_job }}>Change the management DNS</button>
+    </form>
+  </div>
+  <div class="panel" id="exports">
+    <h2 class="subheading">Log exports</h2>
+    <p class="muted">For every <a href="{{ url_for('main.log_servers') }}">log server</a>. The install name tells your log servers which Funhau5 sent an event (syslog's host name, and observer.install in each event).</p>
+    {%- for e in export_errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    {%- if saved == 'exports' %}<p class="sub">Saved.</p>{% endif %}
+    <form method="post" action="{{ url_for('main.settings_exports') }}#exports" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="x-install">Install name</label>
+      <div class="form-row">
+        <input id="x-install" name="install" value="{{ export_form.install }}" maxlength="63" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,62}" title="Letters, digits, '.', '_' and '-', up to 63" autocomplete="off">
+        <button class="button button-quiet" type="submit" name="random" value="1" formnovalidate>Random name</button>
+      </div>
+      <p class="sub">The Proxmox node's name until you set one. Random names are plain and cheerful, such as jolly-teal-carousel-0420; press again for another, then save.</p>
+      <label for="x-max">Largest event (KiB)</label>
+      <input id="x-max" class="input-small" name="max_event_kib" value="{{ export_form.max_event_kib }}" inputmode="numeric" required pattern="[0-9]{1,2}" title="{{ export_limits.start }} to {{ export_limits.stop - 1 }}">
+      <p class="sub">{{ export_limits.start }} to {{ export_limits.stop - 1 }} KiB. Longer events are shortened to fit (the original line first). Over UDP, many receivers take only {{ udp_safe_kib }} KiB.</p>
+      <button class="button" type="submit">Save</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h2 class="subheading">Theme</h2>
+    <p class="muted">Your own themes go in /etc/funhau5/midway/themes/, one folder each with theme.css and theme.yml.</p>
+    <form method="post" action="{{ url_for('main.settings_theme') }}" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="theme">Theme</label>
+      <select id="theme" name="theme">
+        {%- for t in themes.values() %}
+        <option value="{{ t.name }}"{% if theme and t.name == theme.name %} selected{% endif %}>{{ t.title }}{% if t.author %} by {{ t.author }}{% endif %}</option>
+        {%- endfor %}
+      </select>
+      <button class="button" type="submit">Use this theme</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

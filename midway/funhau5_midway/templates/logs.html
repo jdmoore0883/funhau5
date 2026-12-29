@@ -1,0 +1,60 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{%- from "parts/pager.html" import pager %}
+{% block title %}Logs{% endblock %}
+{% block content %}
+{%- set keep = {'state': filters.state, 'module': filters.module} %}
+<section class="section">
+  <div class="section-head">
+    <h1 class="heading">Logs</h1>
+    <span class="muted">Every honeypot's logs: live ones, and the ones kept after a delete; and the DNS resolver's. Times in UTC.</span>
+  </div>
+  <form class="form form-row" method="get" action="{{ url_for('main.logs_list') }}">
+    <label for="f-state">Show</label>
+    <select id="f-state" name="state">
+      {%- for value, label in [('', 'All'), ('live', 'Live'), ('kept', 'Kept')] %}
+      <option value="{{ value }}"{% if (filters.state or '') == value %} selected{% endif %}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    <label for="f-module">Module</label>
+    <select id="f-module" name="module">
+      <option value="">All</option>
+      {%- for m in modules %}
+      <option value="{{ m }}"{% if filters.module == m %} selected{% endif %}>{{ m }}</option>
+      {%- endfor %}
+    </select>
+    <input type="hidden" name="size" value="{{ page.size }}">
+    <button class="button" type="submit">Show</button>
+    <a class="button button-quiet" href="{{ url_for('main.logs_list') }}">Clear</a>
+  </form>
+  {%- if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {{ pager(page, 'main.logs_list', keep) }}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Name</th><th>Module</th><th>Segment</th><th>State</th><th>Created</th><th class="num">Events</th><th class="num" title="The log database's size, of what its retention allows">Usage</th><th>Last event</th><th>Retention</th></tr></thead>
+      <tbody>
+        {%- for f in folders %}
+        {%- set s = f.summary or {} %}
+        <tr>
+          <td><a href="{{ url_for('main.log_page', folder=f.folder) }}">{{ f.title }}</a><div class="sub">{{ f.folder }}</div></td>
+          <td>{{ f.module or '–' }}</td>
+          <td>{{ f.segment }}</td>
+          <td><span class="pill pill-{{ f.state }}">{{ f.state }}</span>{% if f.deleted %}<div class="sub">deleted {{ f.deleted | ago }}</div>{% endif %}</td>
+          <td class="num">{{ f.created | clock | replace(' UTC', '') }}</td>
+          <td class="num">{{ '{:,}'.format(s.events | int) if s.events is defined else '–' }}</td>
+          <td class="num">{{ s.db_bytes | nbytes if s.db_bytes is defined else '–' }}{% if f.bytes %} / {{ f.bytes | nbytes }}{% endif %}</td>
+          <td class="num">{{ s.last_event | ago if s.last_event else '–' }}</td>
+          <td>{% if f.days %}{{ f.days }} days{% endif %}{% if f.empty_by %}<div class="sub">empty by {{ f.empty_by | clock | replace(' UTC', '') }}</div>{% endif %}</td>
+        </tr>
+        {%- else %}
+        <tr><td colspan="9" class="muted">No logs{% if filters.state or filters.module %} that match{% endif %}.</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- if page.pages > 1 %}
+  {{ pager(page, 'main.logs_list', keep) }}
+  {%- endif %}
+</section>
+{% endblock %}

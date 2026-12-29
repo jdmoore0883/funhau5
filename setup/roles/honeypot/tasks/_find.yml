@@ -1,0 +1,23 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The honeypot guests the token sees (the funhau5 pool's): Proxmox is the
+# record until the Midway's register exists. Each carries the tags funhau5,
+# honeypot and its segment (hp01).
+# Out: hp_guests (/cluster/resources rows), hp_names (every guest's name).
+
+- name: List the guests
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: /cluster/resources?type=vm
+
+- name: Keep the honeypots, and every name
+  ansible.builtin.set_fact:
+    hp_guests: >-
+      {{ pve_data | selectattr('type', 'equalto', 'lxc')
+      | selectattr('tags', 'defined') | selectattr('tags', 'search', '(^|;)honeypot(;|$)')
+      | selectattr('tags', 'search', '(^|;)funhau5(;|$)') | list }}
+    hp_names: "{{ pve_data | selectattr('name', 'defined') | map(attribute='name') | list }}"

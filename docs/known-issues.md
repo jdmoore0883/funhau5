@@ -1,0 +1,32 @@
+# Known issues
+
+What doesn't work yet, or works with a catch. The README lists the main ones;
+this is the full list for this build.
+
+## Install
+
+- **One node, default storage only.** Proxmox VE 9.0+ on one node with ext4
+  and LVM-thin. ZFS, multi-disk servers and clusters aren't supported yet.
+- **Some of Rollout's files keep an older name** on the host:
+  `/var/lib/funhau5-stage1/` and the `funhau5-stage1` unit.
+- **Self-made certificates.** Your browser warns the first time you open the
+  Midway. The main server's desktop trusts them already.
+
+## Honeypots
+
+- **Containers only.** VM honeypots are coming.
+- **Bandwidth caps only.** Each honeypot has a bandwidth cap; the finer upload
+  limits are saved but not applied yet.
+- **ICMP (ping) is blocked, not answered.**
+
+## Network
+
+- **IPv4 only.** IPv6 is turned off on the Proxmox host.
+
+## Releases
+
+- **Releases aren't signed yet.** The one-liner is pinned to a tag, and
+  updates come from this repo's tags.
+
+Found one that isn't here? [Open an issue](../../../issues), without your
+public IPs, logs, passwords or hashes.

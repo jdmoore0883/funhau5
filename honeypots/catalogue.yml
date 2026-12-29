@@ -1,0 +1,24 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The honeypot catalogue (honeypots/catalogue.yml): the honeypots the Midway
+# can add from its "Select from catalogue" popup. Each one's folder,
+# honeypots/<folder>/, holds what an uploaded module holds; its manifest.yml
+# must say the same name and version as its entry here. Portspoof is built
+# in, never listed here.
+#
+# Per entry: name, title (shown), version (the module's, MAJOR.MINOR.PATCH),
+# core (the oldest Funhau5 release that can run it), folder, summary (one or
+# two lines, shown).
+
+format: 1
+modules:
+  - name: honeypot_iperf
+    title: iperf speed test
+    version: 0.1.0
+    core: 0.1.0-dev.1
+    folder: honeypot_iperf
+    summary: >-
+      A speed test server left open (iperf 2 and iperf3). Logs each test:
+      source, what was asked, and how much data went each way.

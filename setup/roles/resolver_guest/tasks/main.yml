@@ -1,0 +1,392 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Set up the DNS resolver from the inside (the play after the resolver
+# section's first part):
+#   1. Python (for Ansible), its own user (the main server's key, sudo);
+#   2. packages: Unbound, dnsdist, fstrm_capture, nftables, automatic
+#      security updates; postfix removed;
+#   3. Unbound on 127.0.0.1 (recursion, or forwarding to the upstream);
+#      dnsdist on the resolver's address for zone 2 only, logging every query
+#      and reply (dnstap) and dropping replies to the honeypots on its drop
+#      list; fstrm_capture writing the log, a new file every hour; dnslog
+#      writing one JSON line per lookup for the main server's stream;
+#   4. nftables: DNS in from zone 2, SSH in from the main server, nothing else;
+#   5. its own DNS through Unbound; checks a lookup through dnsdist;
+#   6. the log stream's account (its key runs only the forced command);
+#      SSH: that account and its own user only, key only; root's key removed.
+# Running it again changes nothing.
+
+- name: Install Python, if it isn't there (for Ansible)
+  ansible.builtin.raw: >-
+    test -x /usr/bin/python3 ||
+    { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3; }
+  register: rg_python
+  changed_when: "'Setting up python3' in rg_python.stdout"
+
+- name: Packages
+  ansible.builtin.apt:
+    name: "{{ resolver_guest_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Remove what isn't needed
+  ansible.builtin.apt:
+    name: "{{ resolver_guest_remove }}"
+    state: absent
+    purge: true
+    autoremove: true
+
+- name: The resolver's own user
+  ansible.builtin.user:
+    name: "{{ resolver_user }}"
+    shell: /bin/bash
+    password: "*"
+    create_home: true
+
+- name: Its SSH folder
+  ansible.builtin.file:
+    path: "/home/{{ resolver_user }}/.ssh"
+    state: directory
+    owner: "{{ resolver_user }}"
+    group: "{{ resolver_user }}"
+    mode: "0700"
+
+- name: The main server's key, and only that
+  ansible.builtin.copy:
+    dest: "/home/{{ resolver_user }}/.ssh/authorized_keys"
+    content: "{{ resolver_pubkey }}\n"
+    owner: "{{ resolver_user }}"
+    group: "{{ resolver_user }}"
+    mode: "0600"
+
+- name: Its sudo rule
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/resolver
+    content: |
+      # Written by Funhau5 Stage 2: the main server's user here (key only).
+      {{ resolver_user }} ALL=(ALL) NOPASSWD: ALL
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Automatic security updates (never an automatic reboot)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Unbound
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: /etc/unbound/unbound.conf.d/resolver.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart unbound
+
+# The same template as when the Midway changes it (the resolver role).
+- name: Its upstream
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/roles/resolver/templates/upstream.conf.j2"
+    dest: /etc/unbound/unbound.conf.d/upstream.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart unbound
+
+- name: The dnstap writer's user
+  ansible.builtin.user:
+    name: "{{ resolver_guest_dnstap_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: The dnstap writer's service
+  ansible.builtin.template:
+    src: dnstap-capture.service.j2
+    dest: /etc/systemd/system/dnstap-capture.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart dnstap-capture
+
+- name: Keep the dnstap log for {{ resolver_log_days }} days
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/dnstap.conf
+    content: |
+      # Written by Funhau5 Stage 2: old dnstap log files are deleted.
+      e {{ resolver_guest_dnstap_dir }} - - - {{ resolver_log_days }}d
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The lookup log's user
+  ansible.builtin.user:
+    name: "{{ resolver_guest_dnslog_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: The folder for local programs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ [resolver_guest_dnslog_bin | dirname, resolver_stream_command | dirname] | unique }}"
+
+- name: The lookup log's program
+  ansible.builtin.copy:
+    src: dnslog
+    dest: "{{ resolver_guest_dnslog_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart dnslog
+
+- name: The lookup log's service
+  ansible.builtin.template:
+    src: dnslog.service.j2
+    dest: /etc/systemd/system/dnslog.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart dnslog
+
+- name: Add dnsdist's drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/system/dnsdist.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Start dnsdist after the log writers, allowed to reach both
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dnsdist.service.d/dnstap.conf
+    content: |
+      # Written by Funhau5 Stage 2.
+      [Unit]
+      Wants=dnstap-capture.service dnslog.service
+      After=dnstap-capture.service dnslog.service unbound.service
+      [Service]
+      SupplementaryGroups={{ resolver_guest_dnslog_user }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart dnsdist
+
+- name: Make dnsdist's console key (once)
+  ansible.builtin.shell:
+    cmd: umask 077 && head -c 32 /dev/urandom | base64 > {{ resolver_guest_console_key }}
+    creates: "{{ resolver_guest_console_key }}"
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ resolver_guest_console_key }}"
+  register: rg_console_key
+  no_log: true
+
+- name: The list of honeypots that get replies (made once, then kept; the core writes it)
+  ansible.builtin.copy:
+    dest: "{{ resolver_guest_allow_list }}"
+    content: |
+      # Written by Funhau5: the honeypots with internet access, one address per
+      # line. Every other honeypot's DNS replies are dropped.
+    owner: root
+    group: _dnsdist
+    mode: "0640"
+    force: false
+
+- name: Remove the drop list of an older Stage 2
+  ansible.builtin.file:
+    path: /etc/dnsdist/drop.list
+    state: absent
+
+- name: dnsdist
+  ansible.builtin.template:
+    src: dnsdist.conf.j2
+    dest: /etc/dnsdist/dnsdist.conf
+    owner: root
+    group: _dnsdist
+    mode: "0640"
+    validate: dnsdist --check-config -C %s
+  notify: Restart dnsdist
+  no_log: true
+
+- name: The firewall inside
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  notify: Restart nftables
+
+- name: Turn the services on
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [nftables, unbound, dnstap-capture, dnslog, dnsdist]
+
+- name: Apply changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Check that Unbound answers
+  ansible.builtin.command:
+    argv: [dig, +time=3, +tries=2, +short, "@127.0.0.1", "{{ resolver_guest_check_name }}", A]
+  register: rg_unbound_check
+  changed_when: false
+  until: rg_unbound_check.rc == 0 and rg_unbound_check.stdout | trim | length > 0
+  retries: 10
+  delay: 3
+
+- name: Its own DNS through Unbound
+  ansible.builtin.copy:
+    dest: /etc/resolv.conf
+    content: |
+      # Proxmox writes this at each start, from the container's settings.
+      search internal
+      nameserver 127.0.0.1
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check that dnsdist answers on the resolver's address
+  ansible.builtin.command:
+    argv: [dig, +time=3, +tries=2, +short, "@{{ resolver_address }}", "{{ resolver_guest_check_name }}", A]
+  register: rg_dnsdist_check
+  changed_when: false
+  until: rg_dnsdist_check.rc == 0 and rg_dnsdist_check.stdout | trim | length > 0
+  retries: 10
+  delay: 3
+
+- name: Check that the lookup was logged
+  ansible.builtin.find:
+    paths: "{{ resolver_guest_dnstap_dir }}"
+    patterns: "*.fstrm"
+  register: rg_dnstap_files
+  until: rg_dnstap_files.matched > 0
+  retries: 10
+  delay: 2
+
+# dnsdist connects to the writers by itself, a few seconds after a restart:
+# look a name up again until it shows.
+- name: Check that a lookup reaches the streamed log
+  ansible.builtin.shell:
+    cmd: >-
+      dig +time=3 +tries=1 +short @{{ resolver_address }} {{ resolver_guest_check_name }} A >/dev/null;
+      sleep 1; tail -n 50 {{ resolver_guest_dnslog_file }} | grep -qF '"name": "{{ resolver_guest_check_name }}"'
+  register: rg_dnslog_check
+  changed_when: false
+  until: rg_dnslog_check.rc == 0
+  retries: 10
+  delay: 3
+
+- name: The log stream's account
+  ansible.builtin.user:
+    name: "{{ resolver_stream_user }}"
+    system: true
+    shell: /bin/sh
+    password: "*"
+    home: "{{ resolver_guest_stream_home }}"
+    create_home: false
+    groups: ["{{ resolver_guest_dnslog_user }}"]
+    append: true
+
+- name: Its home and SSH folder (root-owned)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ resolver_guest_stream_home }}", "{{ resolver_guest_stream_home }}/.ssh"]
+
+- name: The forced command (the honeypots' own)
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/roles/honeypot/templates/stream-command.sh.j2"
+    dest: "{{ resolver_stream_command }}"
+    owner: root
+    group: root
+    mode: "0755"
+  vars:
+    hs_logs: "{{ resolver_logs }}"
+
+- name: Its one key, with the forced command
+  ansible.builtin.copy:
+    dest: "{{ resolver_guest_stream_home }}/.ssh/authorized_keys"
+    content: >
+      restrict,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command="{{ resolver_stream_command }}"
+      {{ resolver_stream_pubkey }}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the SSH host key (the main server pins it for the stream)
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: rg_host_key
+
+- name: Check that the main server logs in as {{ resolver_user }}
+  ansible.builtin.command:
+    argv: "{{ ['ssh', '-i', resolver_key_file] + resolver_ssh_opts.split() + [resolver_user ~ '@' ~ resolver_address, 'sudo', '-n', 'true'] }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: SSH for {{ resolver_user }} and {{ resolver_stream_user }} only, key only
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/resolver.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart ssh
+
+# The Debian template starts sshd through ssh.socket, which holds *:22, so
+# sshd can't bind the ListenAddress above. An sshd the socket started keeps
+# running on the socket's listener, so it is restarted to open its own. All in
+# one command, so this connection never falls between the steps.
+- name: SSH as a plain service, not socket-activated
+  ansible.builtin.shell: |
+    set -eu
+    changed=0
+    if [ "$(systemctl is-enabled ssh.socket 2>/dev/null || true)" != masked ]; then
+      systemctl mask --now ssh.socket
+      systemctl restart ssh.service
+      changed=1
+    fi
+    if ! systemctl is-enabled --quiet ssh.service || ! systemctl is-active --quiet ssh.service; then
+      systemctl enable --now ssh.service
+      changed=1
+    fi
+    echo "changed=$changed"
+  register: rg_ssh_unit
+  changed_when: "'changed=1' in rg_ssh_unit.stdout"
+
+- name: Remove root's SSH keys (from Proxmox, at create)
+  ansible.builtin.file:
+    path: /root/.ssh/authorized_keys
+    state: absent
+
+- name: Apply the SSH settings
+  ansible.builtin.meta: flush_handlers
+
+- name: Done
+  ansible.builtin.set_fact:
+    rs_guest_done: true
+    rs_host_key: "{{ (rg_host_key.content | b64decode).split()[:2] | join(' ') }}"

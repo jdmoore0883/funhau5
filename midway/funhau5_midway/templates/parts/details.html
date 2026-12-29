@@ -1,0 +1,73 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A honeypot's settings (details.py, T-079): before Install, everything it
+    is built with; once installed, what its next Rebuild is built with
+    (retention, internet access and upload limits change at once, in their
+    own sections). details: the values to show; details_waiting: the ones its
+    guest wasn't built with yet. #}
+{%- set d = details %}
+{%- set before = not dev.installed %}
+<section class="section" id="details">
+  <h2 class="subheading">Settings</h2>
+  <div class="panel">
+    {%- if purge_error %}
+    <p class="alert" role="alert">Nothing was purged: the name typed didn't match {{ row.name }}.</p>
+    {%- endif %}
+    {%- if before %}
+    <p class="sub">What it is built with when you install it. Saved for this module: they stay if it is deleted, and a purge puts them back to the module's own.</p>
+    {%- else %}
+    <p class="sub">Name, resources and ports apply at its next <strong>Rebuild</strong>. Its retention is on its <a href="{{ url_for('main.log_page', folder=dev.folder) if dev.folder else '#' }}">Logs page</a>; internet access and upload limits below change at once.</p>
+    {%- if details_waiting %}
+    <p class="alert" role="status">Waiting for its next rebuild: {{ details_waiting | join(', ') }}.</p>
+    {%- endif %}
+    {%- endif %}
+    {%- if details_saved %}<p class="sub" role="status">Saved.</p>{% endif %}
+    {%- for e in details_errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    <form method="post" action="{{ url_for('main.honeypot_details', module=row.module) }}#details" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div class="form-grid">
+        <label for="d-name">Name in Proxmox</label>
+        <span class="field">
+          <input id="d-name" name="name" value="{{ d.name }}" pattern="[a-z][a-z0-9\-]{0,62}" maxlength="63" required autocomplete="off" data-name-rule aria-describedby="d-name-hint">
+          <span class="sub" id="d-name-hint">Lower case only, <strong>no capital letters</strong>: a-z, 0-9 and -, starting with a letter, up to 63.</span>
+        </span>
+        <label for="d-cores">Cores</label>
+        <input class="input-small" id="d-cores" name="cores" value="{{ d.cores if d.cores is not none }}" inputmode="numeric" pattern="[0-9]{1,2}" required>
+        <label for="d-memory">Memory (MB)</label>
+        <input class="input-small" id="d-memory" name="memory" value="{{ d.memory if d.memory is not none }}" inputmode="numeric" pattern="[0-9]{2,6}" required>
+        <label for="d-disk">Disk (GB)</label>
+        <input class="input-small" id="d-disk" name="disk_gb" value="{{ d.disk_gb if d.disk_gb is not none }}" inputmode="numeric" pattern="[0-9]{1,4}" required>
+        {%- if before %}
+        <label for="d-days">Keep logs (days)</label>
+        <input class="input-small" id="d-days" name="days" value="{{ d.logs_days }}" inputmode="numeric" pattern="[0-9]{1,4}" required>
+        <label for="d-size">Log storage (MiB)</label>
+        <input class="input-small" id="d-size" name="size" value="{{ d.logs_bytes // 1048576 }}" inputmode="numeric" pattern="[0-9]{2,7}" required>
+        <label for="d-internet">Internet access</label>
+        <span><input type="checkbox" id="d-internet" name="internet" value="on"{{ ' checked' if d.internet }}> allowed (out through WAN 2, and DNS replies)</span>
+        {%- endif %}
+      </div>
+      <p class="sub">The module's own: {{ module.cores or '?' }} core{{ 's' if module.cores != 1 }}, {{ module.memory or '?' }} MB, a {{ module.disk_gb or '?' }} GB disk (the smallest it can have){% if before %}, {{ (module.logs_days or retention_default.days) }} days or {{ ((module.logs_bytes or retention_default.bytes) // 1048576) }} MiB of logs{% if not module.logs_bytes %} (the default for new honeypots){% endif %}, internet {{ 'allowed' if module.internet else 'blocked' }}{% endif %}.</p>
+      {%- if module.forwards %}
+      <div class="table-wrap">
+        <table class="table table-compact">
+          <caption class="visually-hidden">Its forwards: its ports on WAN 2</caption>
+          <thead><tr><th scope="col">Forward</th><th scope="col">On</th><th scope="col">Port on WAN 2</th><th scope="col">To its port</th></tr></thead>
+          <tbody>
+            {%- for f in module.forwards %}
+            {%- set outside = d.ports.get(f.port, f.port) %}
+            <tr>
+              <td>{{ f.name }}</td>
+              <td><input type="checkbox" name="on_{{ f.port }}" value="on" aria-label="{{ f.name }} on"{{ ' checked' if outside }}></td>
+              <td><input class="input-small" name="port_{{ f.port }}" value="{{ outside or f.port }}" aria-label="{{ f.name }}: its port on WAN 2" inputmode="numeric" pattern="[0-9]{1,5}" autocomplete="off"></td>
+              <td>{{ f.port }}/{{ f.protocol }}</td>
+            </tr>
+            {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="sub">Each forward reaches the same port on the honeypot; the port on WAN 2 can differ. A port turned off isn't forwarded{% if module.catch_all %}, but the catch-all still takes it{% endif %}.</p>
+      {%- endif %}
+      <button class="button" type="submit"{{ ' disabled' if row.job }}>Save</button>
+    </form>
+  </div>
+</section>

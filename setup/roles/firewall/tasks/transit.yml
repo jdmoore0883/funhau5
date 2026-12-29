@@ -1,0 +1,17 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The transit bridge on the host (T-071): the link between the gatekeeper
+# and the firewall, nothing else on it, no host address.
+
+- name: The transit bridge
+  ansible.builtin.include_tasks: bridge.yml
+  vars:
+    br_label: transit
+    br_comment: "{{ firewall_transit_comment }}"
+    br_cidr: ""
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    fw_transit_bridge: "{{ br_iface }}"

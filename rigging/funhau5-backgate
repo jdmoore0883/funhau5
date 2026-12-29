@@ -1,0 +1,609 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-backgate: installed by Funhau5's Rollout. The back gate is the
+# recovery way in: the Proxmox host's own address on the WAN bridge and the
+# main server's first network card there. Closed, the normal state, only WAN 1
+# (the gatekeeper) and WAN 2 (the firewall) stay on the bridge and everything
+# is reached through WAN 1's forwards. Open, the bridge has an address of the
+# host's again (DHCP, or with --restore the original settings, saved at the
+# first close). A close that isn't confirmed opens the gate again after a few
+# minutes (funhau5-backgate-watch.timer, which also keeps the console's login
+# screen up to date). Settings: the file below, written by Rollout.
+
+set -Eeuo pipefail
+export LC_ALL=C
+readonly CONF=/etc/funhau5/backgate.conf
+readonly DIR=/var/lib/funhau5-backgate
+# before: saved at every close, for the self-undo; original: saved at the
+# first close and kept, for open --restore.
+readonly STATE=$DIR/state BEFORE=$DIR/before ORIGINAL=$DIR/original
+readonly ISSUE=/etc/issue.d/funhau5.issue
+readonly APPLY_UNIT=funhau5-backgate-apply
+readonly INTERFACES=/etc/network/interfaces
+# The Midway's requests: files on the main server, read through its guest
+# agent; the last request's result kept here.
+readonly RESULT=$DIR/request-result.json LAST_REQUEST=$DIR/last-request INCOMING=$DIR/.incoming
+readonly REQUEST_MAX_AGE=120
+SELF=$(readlink -f "$0")
+readonly SELF
+# shellcheck source=/dev/null
+. "$CONF"
+: "${VMID:?} ${WAN_BRIDGE:?} ${LAN1_HOST:?} ${LAN1_GW:?} ${STANDBY_METRIC:?} ${GK_NAME:?} ${TAG:?} ${CHECK_URL:?} ${CONFIRM_SECONDS:?}"
+
+say() { printf '%s\n' "$*"; }
+die() {
+  printf '%s: %s\n' "${0##*/}" "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: funhau5-backgate [status]           whether the back gate is open
+       funhau5-backgate close [--yes]      close it: only WAN 1 and WAN 2 stay on the WAN bridge
+       funhau5-backgate confirm            keep it closed (otherwise it opens again after 10 minutes)
+       funhau5-backgate open [--yes]       open it: the WAN bridge's address by DHCP
+       funhau5-backgate open --restore [--yes]
+                                           open it with the original settings, saved at the first close
+--yes skips typing "close" or "open" (needed without a terminal).
+USAGE
+}
+
+# ---------------------------------------------------------------- facts
+
+state_get() { if [[ -r $STATE ]]; then sed -n "s/^$1=//p" "$STATE"; fi; }
+closed() { [[ $(state_get STATE) == closed ]]; }
+lan1_dev() { ip -o -4 addr show to "$LAN1_HOST/32" | awk '{print $2; exit}'; }
+bridge_addr() { ip -o -4 addr show dev "$WAN_BRIDGE" scope global 2>/dev/null | awk '{print $4; exit}'; }
+
+# Read straight from the container's config and LXC's own tools: Proxmox's
+# pct (Perl) costs seconds of CPU a call, too much every 15 seconds.
+gk_id() {
+  local conf
+  for conf in /etc/pve/lxc/*.conf; do
+    [[ -r $conf ]] || continue
+    if sed '/^\[/q' "$conf" | grep -qx "hostname: $GK_NAME" &&
+      sed '/^\[/q' "$conf" | grep -Eq "^tags: (.*;)?$TAG(;|\$)"; then
+      conf=${conf##*/}
+      echo "${conf%.conf}"
+      return 0
+    fi
+  done
+  return 0
+}
+
+gk_running() { [[ $(lxc-info -n "$1" -s 2>/dev/null) == *RUNNING ]]; }
+
+gk_exec() { # gatekeeper id, command ...
+  local id=$1
+  shift
+  lxc-attach -n "$id" --clear-env -- "$@"
+}
+
+wan1_addr() { # gatekeeper id
+  gk_exec "$1" /bin/sh -c 'ifstatus wan1 | jsonfilter -e "@[\"ipv4-address\"][0].address"' 2>/dev/null || true
+}
+
+# WAN 1's address, or nothing when the gatekeeper isn't there or running.
+wan1_now() {
+  local gk
+  gk=$(gk_id)
+  if [[ -n $gk ]] && gk_running "$gk"; then wan1_addr "$gk"; fi
+}
+
+forward_ok() { # gatekeeper id, WAN 1 port, the host's port
+  gk_exec "$1" /sbin/uci -q show firewall 2>/dev/null | awk -F= -v h="$LAN1_HOST" -v p="$2" -v d="$3" '
+    { split($1, k, "."); v = $2; gsub(/\047/, "", v) }
+    k[2] ~ /^f5f_wan1_[0-9]+$/ && k[3] == "src_dport" { sp[k[2]] = v }
+    k[2] ~ /^f5f_wan1_[0-9]+$/ && k[3] == "dest_ip" { di[k[2]] = v }
+    k[2] ~ /^f5f_wan1_[0-9]+$/ && k[3] == "dest_port" { dp[k[2]] = v }
+    END {
+      for (s in sp) if (sp[s] == p && di[s] == h && (dp[s] == d || (dp[s] == "" && p == d))) ok = 1
+      exit !ok
+    }'
+}
+
+vm_net0() { qm config "$VMID" 2>/dev/null | sed -n 's/^net0: //p'; }
+
+# How this session came in: lan1 (through WAN 1's forward, or LAN 1), bridge
+# (the WAN bridge's own address: it drops), console (no SSH: the console or
+# the web UI's shell), other.
+session_path() {
+  local here
+  [[ -n ${SSH_CONNECTION:-} ]] || { echo console; return 0; }
+  here=$(awk '{print $3}' <<<"$SSH_CONNECTION")
+  if [[ $here == "$LAN1_HOST" ]]; then
+    echo lan1
+  elif ip -o -4 addr show dev "$WAN_BRIDGE" 2>/dev/null | grep -q " $here/"; then
+    echo bridge
+  else
+    echo other
+  fi
+}
+
+ask() { # word
+  local answer
+  [[ -t 0 ]] || die "No terminal to ask on: run it again with --yes."
+  read -r -p "Type $1 to go ahead, anything else to stop: " answer
+  [[ $answer == "$1" ]] || die "Stopped: nothing changed."
+}
+
+# ---------------------------------------------------------------- the changes
+
+# The WAN bridge's IPv4 stanza with another method (manual or dhcp): its
+# address, netmask and gateway lines go.
+bridge_method() { # method < interfaces > interfaces
+  awk -v b="$WAN_BRIDGE" -v m="$1" '
+    /^[^ \t#]/ { inb = ($1 == "iface" && $2 == b && $3 == "inet") }
+    inb && $1 == "iface" { print "iface " b " inet " m; next }
+    inb && ($1 == "address" || $1 == "netmask" || $1 == "gateway") { next }
+    { print }'
+}
+
+# /etc/hosts with the host's own name on $LAN1_HOST.
+hosts_on_lan1() {
+  awk -v h="$LAN1_HOST" -v n="$(hostname -s)" '
+    /^[ \t]*#/ || NF < 2 || $1 ~ /:/ { print; next }
+    { for (i = 2; i <= NF; i++) if ($i == n || index($i, n ".") == 1) { $1 = h; break }; print }' /etc/hosts
+}
+
+replace_file() { # path < content
+  local tmp
+  tmp=$(mktemp "$1.funhau5.XXXXXX")
+  cat >"$tmp"
+  chmod --reference="$1" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+  mv -f "$tmp" "$1"
+}
+
+set_net0() { # value
+  qm set "$VMID" --net0 "$1" >/dev/null
+}
+
+net0_without_link_down() { sed -E 's/,link_down=[01]//g' <<<"$1"; }
+
+write_state() { # key=value ...
+  local tmp
+  tmp=$(mktemp "$DIR/state.XXXXXX")
+  printf '%s\n' "$@" >"$tmp"
+  mv -f "$tmp" "$STATE"
+}
+
+# The lock files' descriptors closed: a DHCP client ifreload starts keeps
+# running and would otherwise hold the lock for good.
+reload_network() {
+  ifreload -a 8>&- 9>&-
+}
+
+apply_close() {
+  local wan1 net0
+  wan1=$(wan1_now)
+  net0=$(vm_net0)
+  rm -rf "$BEFORE"
+  mkdir -p "$BEFORE"
+  cp -p "$INTERFACES" "$BEFORE/interfaces"
+  cp -p /etc/hosts "$BEFORE/hosts"
+  cp -pL /etc/resolv.conf "$BEFORE/resolv.conf"
+  say "Saved the network settings in $BEFORE."
+  if [[ ! -d $ORIGINAL ]]; then
+    cp -a "$BEFORE" "$ORIGINAL"
+    say "First close: also kept as the original settings ($ORIGINAL), for funhau5-backgate open --restore."
+  fi
+  # The deadline first: if anything below fails, the self-undo still comes.
+  write_state STATE=closed "SINCE=$(date +%s)" "DEADLINE=$(($(date +%s) + CONFIRM_SECONDS))" CONFIRMED=no "WAN1=$wan1"
+  trap 'say "Closing failed part way: opening the back gate again."; apply_restore before; exit 1' ERR
+  bridge_method manual <"$BEFORE/interfaces" | replace_file "$INTERFACES"
+  reload_network
+  ip -4 addr flush dev "$WAN_BRIDGE" scope global
+  say "$WAN_BRIDGE: no address of the host's own any more."
+  hosts_on_lan1 | replace_file /etc/hosts
+  say "The host's name now points at $LAN1_HOST."
+  { grep -E '^(search|domain|options)[[:space:]]' "$BEFORE/resolv.conf" || true; echo "nameserver $LAN1_GW"; } |
+    replace_file /etc/resolv.conf
+  say "DNS: the gatekeeper ($LAN1_GW)."
+  set_net0 "$(net0_without_link_down "$net0"),link_down=1"
+  say "The main server's first network card is unplugged (VM $VMID, link_down=1)."
+  trap - ERR
+  say "The back gate is closed. Reach everything through WAN 1 ($wan1); confirm within $((CONFIRM_SECONDS / 60)) minutes: funhau5-backgate confirm."
+}
+
+# Open with the settings of one copy (before or original); the main server's
+# card plugged in again.
+apply_restore() { # before | original
+  local from=$BEFORE what="saved at this close"
+  if [[ $1 == original ]]; then from=$ORIGINAL what="original (saved at the first close)"; fi
+  [[ -d $from ]] || die "Nothing saved to restore ($from)."
+  replace_file "$INTERFACES" <"$from/interfaces"
+  reload_network
+  say "$WAN_BRIDGE: the settings $what are back."
+  replace_file /etc/hosts <"$from/hosts"
+  replace_file /etc/resolv.conf <"$from/resolv.conf"
+  say "The host's name and DNS: as $what."
+  set_net0 "$(net0_without_link_down "$(vm_net0)")"
+  say "The main server's first network card is plugged in again."
+  write_state STATE=open "SINCE=$(date +%s)"
+}
+
+# Open by DHCP: the host's name stays on $LAN1_HOST (always there).
+apply_dhcp() {
+  local i addr="" current
+  current=$(cat "$INTERFACES")
+  bridge_method dhcp <<<"$current" | replace_file "$INTERFACES"
+  replace_file /etc/resolv.conf <"$BEFORE/resolv.conf"
+  reload_network
+  for ((i = 0; i < 30; i++)); do
+    addr=$(bridge_addr)
+    [[ -n $addr ]] && break
+    sleep 1
+  done
+  if [[ -n $addr ]]; then say "$WAN_BRIDGE: by DHCP, $addr."; else say "$WAN_BRIDGE: by DHCP (no address yet)."; fi
+  set_net0 "$(net0_without_link_down "$(vm_net0)")"
+  say "The main server's first network card is plugged in again."
+  write_state STATE=open "SINCE=$(date +%s)"
+}
+
+with_flock() { # command ...
+  mkdir -p "$DIR"
+  chmod 0700 "$DIR"
+  exec 9>"$DIR/.lock"
+  flock -w 120 9 || die "Another change to the back gate is still running."
+  "$@"
+}
+
+# The work runs as its own unit, so a session that drops doesn't stop it. A
+# DHCP client that ifreload starts outlives it (KillMode=process) and keeps
+# that unit loaded until the next change stops the client, so each change
+# gets a unit of its own: funhau5-backgate-apply-<time>.
+run_apply() { # action
+  local since unit rc=0
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  unit=$APPLY_UNIT-$(date +%Y%m%d%H%M%S)
+  say "Working (journalctl -u $unit) ..."
+  systemd-run --unit "$unit" --property=Type=oneshot --property=KillMode=process --collect --quiet -- "$SELF" --apply "$1" || rc=$?
+  journalctl -u "$unit" --since "$since" -o cat --no-pager 2>/dev/null | grep -v -e '^Starting ' -e '^Finished ' -e 'Deactivated successfully' -e '^Stopped ' || true
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- the login screen
+
+# Closed and confirmed is the normal state: nothing shown. Shown: an open back
+# gate, or a close not confirmed yet.
+write_issue() {
+  local wan1 text="" deadline
+  if ! closed; then
+    text="Funhau5: the back gate is open: this Proxmox host has an address of its own on $WAN_BRIDGE ($(bridge_addr || true))."$'\n'
+    text+="It's the recovery way in. Close it once WAN 1 works: funhau5-backgate close."$'\n'
+  elif [[ $(state_get CONFIRMED) != yes ]]; then
+    wan1=$(wan1_now)
+    deadline=$(state_get DEADLINE)
+    text="Funhau5: the back gate was closed but isn't confirmed: it opens again at $(date -d "@$deadline" '+%H:%M:%S') unless funhau5-backgate confirm."$'\n'
+    text+="Through WAN 1 (${wan1:-address unknown}): the Midway https://${wan1:-<WAN 1>}/, RDP port 3389,"$'\n'
+    text+="the main server's SSH port 22, Proxmox's web UI https://${wan1:-<WAN 1>}:8006, the host's SSH port 2222."$'\n'
+  fi
+  if [[ -z $text ]]; then
+    if [[ -e $ISSUE ]]; then
+      rm -f "$ISSUE"
+      agetty --reload >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  text=${text//\\/\\\\}
+  mkdir -p "${ISSUE%/*}"
+  if [[ $(cat "$ISSUE" 2>/dev/null) != "${text%$'\n'}" ]]; then
+    printf '%s' "$text" >"$ISSUE"
+    agetty --reload >/dev/null 2>&1 || true
+  fi
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_status() {
+  local wan1 deadline
+  wan1=$(wan1_now)
+  if closed; then
+    say "The back gate is closed (since $(date -d "@$(state_get SINCE)" '+%F %T'))."
+    if [[ $(state_get CONFIRMED) != yes ]]; then
+      deadline=$(state_get DEADLINE)
+      say "Not confirmed: it opens again in $((deadline - $(date +%s))) seconds unless funhau5-backgate confirm."
+    fi
+  else
+    say "The back gate is open. $WAN_BRIDGE: $(bridge_addr || true)"
+  fi
+  say "WAN 1: ${wan1:-unknown}."
+}
+
+cmd_close() { # yes
+  local yes=$1 gk wan1="" problems=() dev addr path net0
+  closed && die "The back gate is already closed (funhau5-backgate status)."
+  gk=$(gk_id)
+  dev=$(lan1_dev)
+  addr=$(bridge_addr)
+  net0=$(vm_net0)
+  grep -Eq "^iface $WAN_BRIDGE inet (static|dhcp)\$" "$INTERFACES" ||
+    problems+=("$INTERFACES has no static or DHCP stanza for $WAN_BRIDGE.")
+  [[ -n $addr ]] || problems+=("$WAN_BRIDGE has no address of the host's own: nothing to close.")
+  if [[ -z $gk ]]; then
+    problems+=("No gatekeeper ($GK_NAME, tagged $TAG).")
+  elif ! gk_running "$gk"; then
+    problems+=("The gatekeeper ($GK_NAME, $gk) isn't running.")
+  else
+    wan1=$(wan1_addr "$gk")
+    [[ -n $wan1 ]] || problems+=("The gatekeeper's WAN 1 has no address.")
+    forward_ok "$gk" 8006 8006 || problems+=("No WAN 1 forward of port 8006 to Proxmox's web UI ($LAN1_HOST).")
+    forward_ok "$gk" 2222 22 || problems+=("No WAN 1 forward of port 2222 to the host's SSH ($LAN1_HOST:22).")
+  fi
+  if [[ -z $dev ]]; then
+    problems+=("No interface holds the host's LAN 1 address ($LAN1_HOST).")
+  elif [[ -z $(ip -4 route show default via "$LAN1_GW" dev "$dev" metric "$STANDBY_METRIC") ]]; then
+    problems+=("No standby route through the gatekeeper (funhau5-standby-route.timer).")
+  elif ! curl -sS -o /dev/null -m 15 --interface "$dev" "$CHECK_URL" 2>/dev/null; then
+    problems+=("The host can't reach $CHECK_URL through the gatekeeper.")
+  fi
+  [[ $net0 == *"bridge=$WAN_BRIDGE"* ]] || problems+=("The main server (VM $VMID) has no first card on $WAN_BRIDGE.")
+  if ((${#problems[@]})); then
+    say "Closing the back gate refused: there would be no sure way back in. Nothing changed."
+    printf '  - %s\n' "${problems[@]}"
+    exit 3
+  fi
+  path=$(session_path)
+  cat <<WARN
+Closing the back gate takes the Proxmox host's own address off $WAN_BRIDGE.
+
+Stop working: https://${addr%/*}:8006 and SSH to ${addr%/*}, the main server's
+address on $WAN_BRIDGE (its first card is unplugged), and every bookmark or
+Rollout summary that uses them.
+
+Use instead, through WAN 1 ($wan1):
+  Midway                  https://$wan1/
+  RDP                     $wan1:3389
+  SSH to the main server  ssh ringmaster@$wan1
+  Proxmox web UI          https://$wan1:8006
+  SSH to the host         ssh -p 2222 root@$wan1
+Reserve $wan1 for the gatekeeper in your router's DHCP: if it changes, all of
+these move with it.
+
+The way back is this host's console: log in as root, run funhau5-backgate open.
+Unless confirmed within $((CONFIRM_SECONDS / 60)) minutes (funhau5-backgate confirm, best from
+a session through WAN 1, which proves the way in), the back gate opens again.
+
+WARN
+  case $path in
+    bridge) say "This session came in on ${addr%/*}: it will drop. Closing goes on without it; log in again with ssh -p 2222 root@$wan1." ;;
+    lan1) say "This session came through WAN 1: it stays." ;;
+    console) say "No SSH session: the console, or the web UI's shell. If the web UI was opened on ${addr%/*}, this window will drop." ;;
+    *) say "This session came in on another address of the host's; it may drop." ;;
+  esac
+  say ""
+  [[ $yes == yes ]] || ask close
+  run_apply close
+}
+
+cmd_confirm() {
+  closed || die "The back gate is open: nothing to confirm."
+  if [[ $(state_get CONFIRMED) == yes ]]; then
+    say "Already confirmed."
+    return 0
+  fi
+  with_flock confirm_now
+  say "Confirmed: the back gate stays closed until funhau5-backgate open."
+}
+
+confirm_now() {
+  local since wan1
+  since=$(state_get SINCE)
+  wan1=$(state_get WAN1)
+  write_state STATE=closed "SINCE=$since" DEADLINE=0 CONFIRMED=yes "WAN1=$wan1"
+  write_issue
+}
+
+cmd_open() { # yes restore
+  closed || die "The back gate is already open."
+  if [[ $2 == yes ]]; then
+    say "Opening puts back the original network settings, saved at the first close (in $ORIGINAL)."
+  else
+    say "Opening gives $WAN_BRIDGE an address by DHCP and plugs the main server's first card in again. The host's name stays on $LAN1_HOST. (funhau5-backgate open --restore puts back the original settings, from the first close, instead.)"
+  fi
+  [[ $1 == yes ]] || ask open
+  if [[ $2 == yes ]]; then run_apply original; else run_apply dhcp; fi
+}
+
+# Every 15 seconds (funhau5-backgate-watch.timer): the self-undo, the login
+# screen, and while a close is unconfirmed the Midway's requests (Keep).
+cmd_watch() {
+  mkdir -p "$DIR"
+  exec 9>"$DIR/.lock"
+  flock -n 9 || exit 0
+  if closed && [[ $(state_get CONFIRMED) != yes ]] && (($(date +%s) >= $(state_get DEADLINE))); then
+    say "The close wasn't confirmed within $((CONFIRM_SECONDS / 60)) minutes: opening the back gate again (the settings saved at this close)."
+    apply_restore before
+  fi
+  write_issue
+  exec 9>&- # a request below takes this lock itself
+  if closed && [[ $(state_get CONFIRMED) != yes ]]; then cmd_exchange "" >/dev/null || true; fi
+}
+
+# ---------------------------------------------------------------- the Midway's requests
+
+# The host's state for the Midway, as JSON.
+state_json() {
+  python3 -c '
+import json, sys, time
+state_file, result_file, wan1, bridge, baddr = sys.argv[1:6]
+st = {}
+try:
+    for line in open(state_file):
+        k, _, v = line.rstrip("\n").partition("=")
+        st[k] = v
+except OSError:
+    pass
+def num(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+out = {
+    "backgate_open": st.get("STATE") != "closed",
+    "since": num(st.get("SINCE")),
+    "deadline": num(st.get("DEADLINE")),
+    "confirmed": st.get("CONFIRMED") == "yes",
+    "wan1": wan1 or st.get("WAN1", ""),
+    "bridge": bridge,
+    "bridge_address": baddr,
+    "updated_at": int(time.time()),
+}
+try:
+    out["request"] = json.load(open(result_file))
+except (OSError, ValueError):
+    out["request"] = None
+print(json.dumps(out))
+' "$STATE" "$RESULT" "$(wan1_now)" "$WAN_BRIDGE" "$(bridge_addr)"
+}
+
+# One guest exec: the state written to the main server, its request (to
+# $INCOMING) and, if asked, one user's shadow line (on stdout, for the
+# password sync) read back. 4: the guest agent didn't answer.
+exchange() { # [user]
+  local out json
+  json=$(state_json)
+  # shellcheck disable=SC2016 # expanded in the guest
+  out=$(qm guest exec "$VMID" --timeout 20 --pass-stdin 1 -- sh -c '
+d=/var/lib/funhau5/host
+umask 022
+mkdir -p "$d" && cat >"$d/.state.tmp" && mv -f "$d/.state.tmp" "$d/state.json"
+echo "@@REQUEST"
+head -c 4096 "$d/request.json" 2>/dev/null
+echo
+echo "@@SHADOW"
+if [ -n "$1" ]; then getent shadow "$1"; fi
+exit 0' sh "${1:-}" <<<"$json" 2>/dev/null) || return 4
+  python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if not d.get("exited") or d.get("exitcode", 1) != 0:
+    sys.exit(4)
+text = d.get("out-data", "").partition("@@REQUEST\n")[2]
+req, _, shadow = text.partition("@@SHADOW\n")
+with open(sys.argv[1], "w") as f:
+    f.write(req.strip())
+sys.stdout.write(shadow.strip())
+' "$INCOMING" <<<"$out" || return 4
+}
+
+record_result() { # id action result message
+  python3 -c '
+import json, sys, time
+i, a, r, m, path = sys.argv[1:6]
+with open(path, "w") as f:
+    json.dump({"id": i, "action": a, "result": r, "message": m[-4000:], "at": int(time.time())}, f)
+' "$@" "$RESULT.tmp"
+  mv -f "$RESULT.tmp" "$RESULT"
+}
+
+# The request read last: acted on once (by its id), if under 2 minutes old.
+# Returns 0 when there is a new result to report.
+handle_request() {
+  local parsed rc=0 id action asked now msg result key cmd=()
+  [[ -s $INCOMING ]] || return 1
+  parsed=$(python3 -c '
+import json, re, sys
+try:
+    r = json.load(sys.stdin)
+    i, a, t = r["id"], r["action"], r["asked_at"]
+except Exception:
+    sys.exit(2)
+if not (isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", i)):
+    sys.exit(2)
+if not isinstance(t, int) or isinstance(t, bool):
+    sys.exit(2)
+if a not in ("close", "confirm", "open", "open_restore"):
+    print(i, "-", t)
+    sys.exit(3)
+print(i, a, t)
+' <"$INCOMING") || rc=$?
+  if ((rc == 2)); then
+    key="invalid:$(sha256sum "$INCOMING" | cut -c1-16)"
+    [[ $key != "$(cat "$LAST_REQUEST" 2>/dev/null)" ]] || return 1
+    printf '%s\n' "$key" >"$LAST_REQUEST"
+    record_result "" "" ignored "The request isn't JSON with an id, an action and asked_at; not acted on."
+    return 0
+  fi
+  read -r id action asked <<<"$parsed"
+  [[ $id != "$(cat "$LAST_REQUEST" 2>/dev/null)" ]] || return 1
+  printf '%s\n' "$id" >"$LAST_REQUEST"
+  if ((rc == 3)); then
+    record_result "$id" "" ignored "Unknown action; not acted on (close, confirm, open or open_restore)."
+    return 0
+  fi
+  now=$(date +%s)
+  if ((now - asked > REQUEST_MAX_AGE || asked - now > 60)); then
+    record_result "$id" "$action" ignored "Asked at $(date -d "@$asked" '+%F %T'), not within the last $((REQUEST_MAX_AGE / 60)) minutes: not acted on."
+    return 0
+  fi
+  case $action in
+    close) cmd=("$SELF" close --yes) ;;
+    confirm) cmd=("$SELF" confirm) ;;
+    open) cmd=("$SELF" open --yes) ;;
+    open_restore) cmd=("$SELF" open --restore --yes) ;;
+  esac
+  printf 'Request %s from the Midway: %s.\n' "$id" "$action" >&2
+  rc=0
+  msg=$("${cmd[@]}" 2>&1 </dev/null) || rc=$?
+  case $rc in
+    0) result=ok ;;
+    3) result=refused ;;
+    *) result=failed ;;
+  esac
+  record_result "$id" "$action" "$result" "$msg"
+  printf 'Request %s: %s.\n' "$id" "$result" >&2
+  return 0
+}
+
+# The password sync's minute call (and the watch's, while unconfirmed): with
+# --shadow USER, that user's shadow line on stdout. A new result is sent back
+# at once.
+cmd_exchange() { # [user]
+  local shadow rc=0
+  mkdir -p "$DIR"
+  chmod 0700 "$DIR"
+  exec 8>"$DIR/.exchange"
+  flock -w 30 8 || return 5
+  shadow=$(exchange "${1:-}") || rc=$?
+  ((rc == 0)) || return "$rc"
+  if handle_request; then exchange "" >/dev/null || true; fi
+  printf '%s' "$shadow"
+}
+
+[[ $EUID -eq 0 ]] || die "Run it as root."
+verb=${1:-status}
+if (($#)); then shift; fi
+case $verb in
+  --apply)
+    case "${1:-}" in
+      close) with_flock apply_close ;;
+      before) with_flock apply_restore before ;;
+      original) with_flock apply_restore original ;;
+      dhcp) with_flock apply_dhcp ;;
+      *) die "Unknown --apply ${1:-}." ;;
+    esac
+    write_issue
+    ;;
+  --watch) cmd_watch ;;
+  --exchange)
+    if [[ ${1:-} == --shadow ]]; then cmd_exchange "${2:-}"; else cmd_exchange ""; fi
+    ;;
+  status) cmd_status ;;
+  confirm) cmd_confirm ;;
+  close | open)
+    yes=no restore=no
+    for arg in "$@"; do
+      case $arg in
+        --yes) yes=yes ;;
+        --restore) [[ $verb == open ]] || die "--restore is for open."; restore=yes ;;
+        *) usage >&2; exit 2 ;;
+      esac
+    done
+    if [[ $verb == close ]]; then cmd_close "$yes"; else cmd_open "$yes" "$restore"; fi
+    ;;
+  help | --help | -h) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

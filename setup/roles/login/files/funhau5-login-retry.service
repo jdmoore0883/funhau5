@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: try again for a firewall that couldn't take the password (T-034).
+[Unit]
+Description=Funhau5: pass the password on to a firewall that waits
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funhau5/bin/funhau5-login-sync --if-pending

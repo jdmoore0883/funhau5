@@ -1,0 +1,48 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The gatekeeper (T-071), if there is one: found by name among the
+# containers the token sees (the funhau5 pool's), and checked for the funhau5
+# tag. Proxmox is the record; nothing is kept between runs.
+
+- name: List the guests
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: /cluster/resources?type=vm
+
+- name: Find the gatekeeper by name
+  ansible.builtin.set_fact:
+    gk_found: "{{ pve_data | selectattr('type', 'equalto', 'lxc') | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', gatekeeper_name) | list }}"
+
+- name: Stop if there is more than one
+  ansible.builtin.fail:
+    msg: >-
+      More than one container named {{ gatekeeper_name }} in the '{{ firewall_pool }}' pool
+      ({{ gk_found | map(attribute='vmid') | join(', ') }}). Remove the extra ones, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: gk_found | length > 1
+
+- name: Stop if it wasn't made by Stage 2
+  ansible.builtin.fail:
+    msg: >-
+      Container {{ gk_found[0].vmid }} is named {{ gatekeeper_name }} but lacks the funhau5 tag, so Stage 2
+      didn't make it. Rename or remove it, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when:
+    - gk_found | length == 1
+    - "'funhau5' not in (gk_found[0].tags | default('')).split(';')"
+
+- name: Keep what was found
+  ansible.builtin.set_fact:
+    gk_vmid: "{{ (gk_found[0].vmid | string) if gk_found | length == 1 else '' }}"
+    gk_status: "{{ gk_found[0].status | default('unknown') if gk_found | length == 1 else '' }}"
+    gk_uplink_nic: "net{{ gk_manifest.guest.nics.index('uplink') }}"
+
+- name: "Dry run: the gatekeeper"
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would build the gatekeeper ' ~ gatekeeper_name ~ ' (' ~ gk_manifest.title | default(gatekeeper_module) ~ ')')
+      if gk_vmid == '' else ('Gatekeeper: ' ~ gk_vmid ~ ' (' ~ gatekeeper_name ~ '), ' ~ gk_status ~ ': kept') }}
+  changed_when: gk_vmid == ''
+  when: ansible_check_mode

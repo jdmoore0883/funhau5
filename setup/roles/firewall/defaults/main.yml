@@ -1,0 +1,263 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall section (the core's part). Nothing here is specific to one
+# firewall: that is the module's job (firewall_module below).
+
+# The firewall module: a role in this bundle, installed read-only for its user.
+firewall_module: firewall_opnsense
+firewall_module_user: stagemanager
+
+# The gatekeeper (T-071): the management router beside the firewall, with its
+# own module (same user and runner). It holds WAN 1 and LAN 1; the firewall
+# holds WAN 2 and the honeypots' segments; the transit link joins them.
+gatekeeper_module: firewall_openwrt
+gatekeeper_name: g473k33p3r
+gatekeeper_tags: funhau5;gatekeeper
+gatekeeper_key_dir: /etc/funhau5/gatekeeper
+gatekeeper_api_file: "{{ gatekeeper_key_dir }}/api"
+gatekeeper_cert_file: "{{ gatekeeper_key_dir }}/web.crt"
+gatekeeper_root_file: "{{ firewall_secrets_dir }}/gatekeeper-root"
+# Management DNS (T-073): the gatekeeper resolves for LAN 1 and the transit
+# link. Its upstreams are the Midway's to change (Settings), kept in this file
+# by the Midway's runner; without it, the servers WAN 1 gets by DHCP.
+gatekeeper_dns_file: "{{ gatekeeper_key_dir }}/dns.json"
+gatekeeper_dns_serve: [lan1, transit]
+# Proxmox storage for the one-time template the gatekeeper is made from
+# (decided 2026-12-21): OpenWrt's rootfs with the module's first-boot files.
+gatekeeper_template_storage: local
+
+# Where the core installs its module runner and the modules (root-owned).
+firewall_base: /opt/funhau5
+firewall_runner: "{{ firewall_base }}/bin/funhau5-module-run"
+firewall_modules_dir: "{{ firewall_base }}/modules/firewall"
+
+# The firewall VM on Proxmox (guests.md). Resources come from the module's
+# manifest; the priority (CPU shares) is the project's.
+firewall_name: p4ch1nk0
+firewall_tags: funhau5;firewall
+# The main server's, the gatekeeper's and the core's other guests' pool.
+firewall_pool: funhau5
+# The firewall VM's own pool (T-034): only there may the token run commands
+# through the guest agent (guest_exec). Stage 1 makes it and its rights.
+firewall_vm_pool: funhau5-firewall
+firewall_shares: 2000
+firewall_domain: internal
+firewall_timezone: Etc/UTC
+
+# Secrets. The firewall's API key and certificate: readable by the module's
+# user (root:stagemanager, 0750). The firewall's root password: root and the
+# funhau5 group only, like the other secrets.
+firewall_key_dir: /etc/funhau5/firewall
+firewall_api_file: "{{ firewall_key_dir }}/api"
+firewall_cert_file: "{{ firewall_key_dir }}/web.crt"
+firewall_secrets_dir: /etc/funhau5/secrets
+firewall_secrets_group: funhau5
+firewall_root_file: "{{ firewall_secrets_dir }}/firewall-root"
+firewall_pve_file: "{{ firewall_secrets_dir }}/proxmox-token"
+# What the Midway's root runner needs to call the module's status itself: the
+# module's name and the input for wait_ready and status (no secrets, only
+# their files' names). Root only (root:root, 0600). Written on every run.
+firewall_core_file: "{{ firewall_key_dir }}/core.json"
+# Remote logging (the module's set_logging): the main server's syslog
+# listener (LAN 1 address, TCP), and where the module's answer is kept for
+# the listener's WAN 2 filter (segment name: its name in the firewall log).
+# Root only, written on every run.
+firewall_log_port: 514
+firewall_log_transport: tcp
+firewall_log_file: "{{ firewall_key_dir }}/logging.json"
+
+# Public copies of the firewall's and Proxmox's certificates, for Firefox
+# (the desktop section's policy lists them).
+firewall_browser_cert_dir: "{{ desktop_firefox_cert_dir | default('/etc/funhau5/browser') }}"
+
+# WAN 1's MAC (the gatekeeper's uplink): this prefix and two random bytes
+# (mac-addresses.md).
+firewall_wan1_mac_prefix: "5A:FE:C0:DE"
+# WAN 2's MAC (the honeypots' WAN, "baited"): this prefix and three random
+# bytes, made once, kept on reruns.
+firewall_wan2_mac_prefix: "BA:17:ED"
+
+# LAN 1 (management).
+firewall_lan1_net: 203.0.113
+firewall_lan1_prefix: 24
+# The gatekeeper's LAN 1 address: the main server's gateway for zone 2 and
+# for replies.
+firewall_lan1_fw: "{{ firewall_lan1_net }}.1"
+firewall_lan1_main: "{{ firewall_lan1_net }}.10"
+firewall_lan1_host: "{{ firewall_lan1_net }}.5"
+# The main server's standby default route through the gatekeeper (T-094):
+# above any DHCP route's metric (netplan's 100, systemd-networkd's 1024).
+firewall_standby_metric: 2048
+# The gatekeeper starts before every other guest (T-094): with the back gate
+# closed, the host's own way out goes through it. Guests without an order start after.
+gatekeeper_startup: order=1,up=15
+# The Midway's read-only Proxmox token: Stage 1's handover, and where the
+# Midway section moves it. Both point at the host on LAN 1 once it is there.
+firewall_pve_readonly_files:
+  - "{{ firewall_secrets_dir }}/proxmox-readonly"
+  - /etc/funhau5/midway/proxmox-readonly
+firewall_lan1_dhcp_from: "{{ firewall_lan1_net }}.50"
+firewall_lan1_dhcp_to: "{{ firewall_lan1_net }}.100"
+firewall_lan1_comment: Funhau5 LAN 1
+# Routing table for replies from the main server's LAN 1 address.
+firewall_lan1_table: 203
+firewall_lan1_networkd: /etc/systemd/network/20-funhau5-lan1.network
+firewall_lan1_ifupdown: /etc/network/interfaces.d/funhau5-lan1
+
+# The transit link between the gatekeeper and the firewall (T-071): a bridge
+# with no host address. The firewall's uplink: its API, its own traffic
+# (through the gatekeeper and WAN 1) and its syslog to the main server.
+firewall_transit_net: 198.19.255.248
+firewall_transit_prefix: 30
+firewall_transit_gk: 198.19.255.249
+firewall_transit_fw: 198.19.255.250
+firewall_transit_comment: Funhau5 transit
+
+# Zone 2: every honeypot segment and the DNS resolver's segment. The main
+# server reaches it through the firewall (fetching only; nothing there may
+# start a connection to the main server).
+firewall_zone2_net: 198.18.0.0/15
+
+# The bogon list (architecture.md), shipped to the firewall module as data:
+# every one of these is blocked as a destination from zone 2.
+firewall_bogons:
+  - 0.0.0.0/8
+  - 10.0.0.0/8
+  - 100.64.0.0/10
+  - 127.0.0.0/8
+  - 169.254.0.0/16
+  - 172.16.0.0/12
+  - 192.0.0.0/24
+  - 192.0.2.0/24
+  - 192.168.0.0/16
+  - 198.18.0.0/15
+  - 198.51.100.0/24
+  - 203.0.113.0/24
+  - 224.0.0.0/4
+  - 240.0.0.0/4
+  - 255.255.255.255/32
+
+# The firewall's own forwards, next to the honeypots' on WAN 2: none since
+# WAN 1 moved to the gatekeeper (T-071).
+firewall_forwards: []
+
+# Forwarded from WAN 1 by the gatekeeper, open to anyone on WAN 1's side
+# (T-094). The forwards to the Proxmox host carry source_nat: its default
+# route leaves by vmbr0, so its replies would skip the gatekeeper unless the
+# traffic comes from the gatekeeper's own LAN 1 address. The main server needs
+# none: its policy routing sends replies from its LAN 1 address back by it.
+gatekeeper_forwards:
+  - name: RDP to the main server
+    from: wan1
+    protocol: tcp
+    port: 3389
+    to: "{{ firewall_lan1_main }}"
+    to_port: 3389
+  - name: SSH to the main server
+    from: wan1
+    protocol: tcp
+    port: 22
+    to: "{{ firewall_lan1_main }}"
+    to_port: 22
+  - name: HTTPS to the Midway
+    from: wan1
+    protocol: tcp
+    port: 443
+    to: "{{ firewall_lan1_main }}"
+    to_port: 443
+  - name: HTTP to the Midway (redirect to HTTPS)
+    from: wan1
+    protocol: tcp
+    port: 80
+    to: "{{ firewall_lan1_main }}"
+    to_port: 80
+  - name: Proxmox web UI
+    from: wan1
+    protocol: tcp
+    port: 8006
+    to: "{{ firewall_lan1_host }}"
+    to_port: 8006
+    source_nat: true
+  - name: SSH to the Proxmox host
+    from: wan1
+    protocol: tcp
+    port: 2222
+    to: "{{ firewall_lan1_host }}"
+    to_port: 22
+    source_nat: true
+
+# What the Midway shows of them (readable by everyone, no secrets).
+gatekeeper_forwards_file: /etc/funhau5/wan1-forwards.json
+
+# The firewall's rules on its uplink (the transit link), as neutral
+# description: what may come in from the gatekeeper's side. Its own API rule
+# is in its first settings; the uplink drops everything else.
+firewall_uplink_rules:
+  - {name: The main server to the honeypot segments, action: allow, from: "{{ firewall_lan1_main }}",
+     to: "{{ firewall_zone2_net }}"}
+
+# The gatekeeper's rules, as neutral description (neutral-description.md),
+# per segment, first match wins. No default deny on WAN 1: the forwards are
+# let through after WAN 1's own rules, and the zone drops everything else.
+gatekeeper_rules:
+  lan1:
+    - {name: The main server to the gatekeeper (API and web UI), action: allow, from: "{{ firewall_lan1_main }}",
+       to: "{{ firewall_lan1_fw }}", protocol: tcp, port: 443}
+    - {name: The main server to zone 2 and the firewall, action: allow, from: "{{ firewall_lan1_main }}",
+       to: "{{ firewall_zone2_net }}", via: transit}
+    - {name: DNS from LAN 1 to the gatekeeper, action: allow, from: lan1,
+       to: "{{ firewall_lan1_fw }}", protocol: any, port: 53}
+    # The standby way out (T-094): used when vmbr0 is gone (the back gate
+    # closed) or down. Not limited to non-bogons: log servers may sit on private LANs.
+    - {name: The main server out through WAN 1, action: allow, from: "{{ firewall_lan1_main }}",
+       to: any, via: wan1}
+    - {name: The Proxmox host out through WAN 1, action: allow, from: "{{ firewall_lan1_host }}",
+       to: any, via: wan1}
+    - {name: Default deny, action: block, from: any, to: any}
+  transit:
+    - {name: Syslog from the firewall to the main server, action: allow, from: "{{ firewall_transit_fw }}",
+       to: "{{ firewall_lan1_main }}", protocol: tcp, port: "{{ firewall_log_port }}"}
+    - {name: DNS from the firewall to the gatekeeper, action: allow, from: "{{ firewall_transit_fw }}",
+       to: "{{ firewall_transit_gk }}", protocol: any, port: 53}
+    - {name: The firewall out through WAN 1 (not to bogons), action: allow, from: "{{ firewall_transit_fw }}",
+       to: "!list:bogons", via: wan1}
+    - {name: Default deny, action: block, from: any, to: any}
+  wan1:
+    - {name: No hairpin from WAN 2, action: block, from: "list:honeypot_wan", to: any}
+
+# Debian packages the core needs on the main server (the module's own come
+# from its manifest).
+firewall_core_packages:
+  - curl
+  - ca-certificates
+  - openssl
+  - xz-utils
+  - sudo
+
+# How long apt waits for its lock (the daily apt jobs may hold it).
+firewall_apt_lock_timeout: 600
+
+# How long the core waits for one Proxmox task (seconds; checked every 2).
+firewall_pve_task_timeout: 3600
+
+# How long the module's guest_agent may take (seconds): it installs a package
+# on the firewall.
+firewall_agent_timeout: 1200
+
+# If the firewall section fails after building the firewall VM: keep the VM
+# (and what it needs) for diagnostics, or undo everything. Kept by default for
+# now; setup.sh --delete-failed-vm sets this to false. (Planned for the
+# finished Stage 2: undo everything by default, with an option to keep it.)
+firewall_keep_failed_vm: true
+
+# Request words a module may use (module-contract.md); any other fails the run.
+# Each is a word, or (guest_exec) a mapping with that one key.
+firewall_request_words:
+  - reboot
+  - rerun
+  - guest_exec
+# guest_exec: the longest a command may take, and the most of its output kept.
+firewall_guest_exec_timeout: 120
+firewall_guest_exec_output: 65536

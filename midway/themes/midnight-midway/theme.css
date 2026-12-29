@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright (C) 2026 jdmoore0883
+ *
+ * Midnight Midway: the default theme. A theme sets the colours and fonts
+ * below (custom properties); the Midway's own app.css does the layout.
+ * Fonts (licences in fonts/): Rye (SIL Open Font License 1.1, unmodified),
+ * Inter and JetBrains Mono (SIL Open Font License 1.1, subset to Latin,
+ * WOFF2), White Rabbit (MIT licence, unmodified).
+ */
+
+@font-face {
+  font-family: "Rye";
+  src: url("fonts/rye.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "White Rabbit";
+  src: url("fonts/white-rabbit.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  /* Surfaces */
+  --ground: #14101c;
+  --panel: #1e1828;
+  --bar: #1b1524;
+  --line: #3a2f48;
+  --line-soft: #2a2236;
+
+  /* Text */
+  --text: #ede6f2;
+  --text-soft: #c9bfd4;
+  --muted: #a79db3;
+  --faint: #6f6580;
+
+  /* Marquee gold, big top red, cream */
+  --accent: #f2b84b;
+  --accent-hover: #ffd88a;
+  --accent-deep: #d99a2b;
+  --accent-ink: #1b1524;
+  --stripe-a: #b3262b;
+  --stripe-b: #f3e9d2;
+
+  /* States */
+  --ok: #6fddbe;
+  --ok-bg: rgb(76 201 166 / 14%);
+  --warn: #f2b84b;
+  --warn-bg: rgb(242 184 75 / 16%);
+  --error: #ff6b6f;
+  --error-bg: rgb(255 107 111 / 14%);
+  --idle-bg: #2a2236;
+
+  /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). Terminal green, big top red */
+  --wan1-ip: #8be39b;
+  --wan2-ip: #ff6f61;
+
+  /* Fonts */
+  --font-display: "Rye", Georgia, serif;
+  --font-text: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-wan1-ip: "White Rabbit", var(--font-mono);
+  --font-wan2-ip: "Rye", var(--font-display);
+}

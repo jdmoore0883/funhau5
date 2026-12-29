@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2 (the firewall section); rewritten on every run.
+# Funhau5: LAN 1 (management), behind the firewall.
+allow-hotplug {{ fw_main_ifname }}
+iface {{ fw_main_ifname }} inet static
+    address {{ firewall_lan1_main }}/{{ firewall_lan1_prefix }}
+    # Zone 2 (the honeypots and the DNS resolver) is behind the firewall.
+    up ip route replace {{ firewall_zone2_net }} via {{ firewall_lan1_fw }} dev {{ fw_main_ifname }}
+    # Standby default route (T-094): unused while the first NIC's (lower
+    # metric) is there; once the back gate unplugs that NIC, it takes over.
+    up ip route replace default via {{ firewall_lan1_fw }} dev {{ fw_main_ifname }} metric {{ firewall_standby_metric }}
+    # The management DNS (the gatekeeper's, T-073), if resolvconf is there.
+    dns-nameservers {{ firewall_lan1_fw }}
+    # Replies from this address go back through the firewall.
+    post-up ip route replace {{ firewall_lan1_net }}.0/{{ firewall_lan1_prefix }} dev {{ fw_main_ifname }} table {{ firewall_lan1_table }}
+    post-up ip route replace default via {{ firewall_lan1_fw }} dev {{ fw_main_ifname }} onlink table {{ firewall_lan1_table }}
+    post-up ip rule add from {{ firewall_lan1_main }}/32 table {{ firewall_lan1_table }} priority 1000 || true
+    pre-down ip rule del from {{ firewall_lan1_main }}/32 table {{ firewall_lan1_table }} priority 1000 || true

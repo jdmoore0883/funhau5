@@ -1,0 +1,196 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Build the firewall VM. The core does every Proxmox step and makes the
+# secrets; the module's build turns the neutral description into the
+# firewall's own first-boot files and lists them in its results file; the
+# core uploads and attaches whatever is listed, knowing nothing
+# firewall-specific (module-contract.md).
+
+- name: Read the local storage's settings
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/status"
+
+- name: Stop if the local storage doesn't take ISO images
+  ansible.builtin.fail:
+    msg: >-
+      The 'local' storage doesn't take ISO images. Turn on 'ISO image' for it in Proxmox
+      (Datacenter > Storage), then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: "'iso' not in (pve_data.content | default('')).split(',')"
+
+- name: The operator's password hash
+  ansible.builtin.include_tasks: operator_hash.yml
+
+- name: The image
+  ansible.builtin.include_tasks: image.yml
+
+- name: Pick WAN 2's MAC
+  ansible.builtin.set_fact:
+    fw_wan2_mac: >-
+      {{ '%s:%02X:%02X:%02X' | format(firewall_wan2_mac_prefix, 256 | random, 256 | random, 256 | random) }}
+
+- name: The secrets
+  ansible.builtin.include_tasks: keys.yml
+  vars:
+    keys_name: "{{ firewall_name }}"
+    keys_host: "{{ firewall_transit_fw }}"
+    keys_api_file: "{{ firewall_api_file }}"
+    keys_cert_file: "{{ firewall_cert_file }}"
+    keys_root_file: "{{ firewall_root_file }}"
+
+- name: The neutral description of the firewall, for the module
+  ansible.builtin.set_fact:
+    fw_input:
+      firewall:
+        name: "{{ firewall_name }}"
+        domain: "{{ firewall_domain }}"
+        timezone: "{{ firewall_timezone }}"
+      segments:
+        - name: transit
+          role: uplink
+          nic: "{{ fw_manifest.vm.nics.index('uplink') }}"
+          address: "{{ firewall_transit_fw }}"
+          prefix: "{{ firewall_transit_prefix }}"
+          gateway: "{{ firewall_transit_gk }}"
+        - name: wan2
+          role: honeypot_uplink
+          nic: "{{ fw_manifest.vm.nics.index('honeypot_uplink') }}"
+          mac: "{{ fw_wan2_mac }}"
+          address: dhcp
+      forwards: "{{ firewall_forwards }}"
+      dns:
+        servers: ["{{ firewall_transit_gk }}"]
+      logins:
+        root_hash: "{{ fw_root_hash }}"
+        operator:
+          name: "{{ funhau5_operator }}"
+          hash: "{{ fw_operator_hash }}"
+      api:
+        user: "{{ firewall_module_user }}"
+        key_file: "{{ firewall_api_file }}"
+        secret_hash: "{{ fw_api_secret_hash }}"
+        certificate_file: "{{ firewall_cert_file }}"
+        from: "{{ firewall_lan1_main }}"
+      files:
+        certificate: web.crt
+        private_key: web.key
+  no_log: true
+
+- name: Run the module's build
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_entry: build
+    mc_input: "{{ fw_input }}"
+    mc_files:
+      - { src: "{{ fw_cert_dir }}/web.crt", name: web.crt }
+      - { src: "{{ fw_cert_dir }}/web.key", name: web.key }
+    mc_collect: true
+
+- name: Delete the certificate's private key here (it is in the firewall's first-boot files now)
+  ansible.builtin.file:
+    path: "{{ fw_cert_dir }}"
+    state: absent
+
+- name: Check the files the build listed
+  ansible.builtin.assert:
+    that:
+      - fw_results.files | default([]) | length > 0
+      - fw_results.files | map(attribute='name') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length == fw_results.files | length
+      - fw_results.files | map(attribute='content') | difference(['iso']) | length == 0
+      - fw_results.files | map(attribute='attach') | difference(['cdrom']) | length == 0
+      - fw_results.files | map(attribute='sha512') | select('match', '^[0-9a-f]{128}$') | list | length == fw_results.files | length
+      - fw_results.vm_settings | default({}) | list | difference(['serial0', 'vga']) | length == 0
+    fail_msg: The firewall module's build left a results file the core can't use.
+    quiet: true
+
+- name: Upload the files the build listed
+  ansible.builtin.include_tasks: attach_file.yml
+  loop: "{{ fw_results.files }}"
+  loop_control:
+    loop_var: fw_file
+    label: "{{ fw_file.name }}"
+
+- name: Get a free VM ID
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: /cluster/nextid
+
+- name: Describe the firewall VM
+  ansible.builtin.set_fact:
+    fw_new_vmid: "{{ pve_data | string }}"
+    fw_vm_form: >-
+      {{ {
+        'vmid': pve_data | string,
+        'name': firewall_name,
+        'pool': firewall_vm_pool,
+        'tags': firewall_tags,
+        'description': 'Funhau5 firewall (' ~ fw_manifest.title | default(firewall_module) ~ '), built by Stage 2.',
+        'ostype': fw_manifest.vm.ostype | default('other'),
+        'machine': fw_manifest.vm.machine | default('q35'),
+        'cpu': fw_manifest.vm.cpu | default('x86-64-v2-AES'),
+        'cores': fw_manifest.vm.cores,
+        'memory': fw_manifest.vm.memory,
+        'balloon': fw_manifest.vm.balloon | default(fw_manifest.vm.memory),
+        'shares': firewall_shares,
+        'scsihw': fw_manifest.vm.scsihw | default('virtio-scsi-single'),
+        'scsi0': fw_vm_storage ~ ':0,import-from=local:import/' ~ fw_image.file ~ ',discard=on,iothread=1',
+        'boot': 'order=scsi0',
+        'onboot': 1
+      } | combine({'agent': 'enabled=1'} if 'guest_agent' in fw_manifest.entry_points | default([]) else {})
+      | combine(fw_results.vm_settings | default({})) }}
+
+- name: Add the firewall VM's NICs (in the module's order)
+  ansible.builtin.set_fact:
+    fw_vm_form: >-
+      {{ fw_vm_form | combine({('net' ~ fw_idx): ('virtio,bridge=' ~ fw_transit_bridge) if fw_nic_role == 'uplink'
+      else ('virtio=' ~ fw_wan2_mac ~ ',bridge=' ~ fw_wan_bridge)}) }}
+  loop: "{{ fw_manifest.vm.nics }}"
+  loop_control:
+    loop_var: fw_nic_role
+    index_var: fw_idx
+
+- name: Add the files to attach
+  ansible.builtin.set_fact:
+    fw_vm_form: "{{ fw_vm_form | combine({('ide' ~ (2 + fw_idx)): fw_vol ~ ',media=cdrom'}) }}"
+  loop: "{{ fw_uploaded }}"
+  loop_control:
+    loop_var: fw_vol
+    index_var: fw_idx
+
+- name: "Create the firewall VM ({{ firewall_name }}, {{ fw_new_vmid }})"
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu"
+    pve_form: "{{ fw_vm_form }}"
+
+- name: Remember that this run made it
+  ansible.builtin.set_fact:
+    fw_created_vmid: "{{ fw_new_vmid }}"
+    fw_vmid: "{{ fw_new_vmid }}"
+
+- name: Grow its disk
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/resize"
+    pve_form:
+      disk: scsi0
+      size: "{{ fw_manifest.vm.disk_gb }}G"
+
+- name: Start it
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/status/start"
+
+- name: "Started the firewall VM"
+  ansible.builtin.debug:
+    msg: >-
+      Firewall VM {{ fw_vmid }} ({{ firewall_name }}) started. It now sets itself up
+      ({{ fw_manifest.title | default(firewall_module) }}); this can take a while.
+  changed_when: true

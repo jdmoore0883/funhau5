@@ -1,0 +1,26 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Where the password stands on each firewall (logins); asks again by itself
+    until every copy is in step. -#}
+{%- set names = {'firewall': 'The firewall', 'gatekeeper': 'The gatekeeper'} %}
+{%- set targets = logins.targets if logins else {} %}
+{%- set busy = logins and not logins.refused and (logins.running or targets.values() | rejectattr('in_step') | list) %}
+<div id="logins"{% if busy %} hx-get="{{ url_for('main.logins_part') }}" hx-trigger="every {{ '3s' if logins.running else '10s' }}" hx-swap="outerHTML"{% endif %}>
+  {%- if logins is none %}
+  <p class="sub check-failed">Where the password stands can't be read now; see the Midway's log.</p>
+  {%- else %}
+  {%- if logins.refused %}<p class="alert" role="alert">Not passed on: {{ logins.refused }}.</p>{% endif %}
+  <ul class="sub">
+    {%- for key, name in names.items() %}
+    {%- set t = targets.get(key) %}
+    <li>{{ name }}:
+      {%- if t is none %} not given the password yet
+      {%- elif t.in_step %} in step{% if t.time %} (since {{ t.time }}){% endif %}
+      {%- elif logins.running %} passing it on…
+      {%- elif t.pending %} waits, tried again every 2 minutes{% if t.error %}: {{ t.error }}{% endif %}
+      {%- else %} not in step yet{% endif %}</li>
+    {%- endfor %}
+    <li>Proxmox: the host picks it up within a minute.</li>
+  </ul>
+  {%- endif %}
+</div>

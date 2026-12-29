@@ -1,0 +1,74 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The base section (T-083): the Midway's packages, the main server's own
+# certificate, the Midway's address on the VM's console and the
+# funhau5-setup command. bootstrap.sh runs it with the midway section; the
+# Midway then runs the other sections as jobs.
+
+- name: Keep the summary file's name
+  ansible.builtin.set_fact:
+    base_summary_file: "{{ funhau5_setup_dir }}/base-summary.txt"
+
+- name: Remove the last run's base summary
+  ansible.builtin.file:
+    path: "{{ base_summary_file }}"
+    state: absent
+
+- name: Install the Midway's packages
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: "{{ base_apt_lock_timeout }}"
+
+- name: Remove nginx's example site
+  ansible.builtin.file:
+    path: "{{ base_nginx_default_site }}"
+    state: absent
+  register: base_nginx_site
+
+- name: Reload nginx (serves nothing until the midway section)
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded
+  when: base_nginx_site.changed
+
+- name: Make the main server's certificate
+  ansible.builtin.include_tasks: certificate.yml
+
+- name: Find the interface of the default route
+  ansible.builtin.command:
+    argv: [ip, -4, -o, route, show, default]
+  register: base_default_route
+  changed_when: false
+  check_mode: false
+
+# agetty reads /etc/issue.d/*.issue, but Debian doesn't ship the folder.
+- name: Add the console greeting's folder
+  ansible.builtin.file:
+    path: "{{ base_issue_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Show the Midway's address on the VM's console
+  ansible.builtin.template:
+    src: funhau5.issue.j2
+    dest: "{{ base_issue_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    base_interface: "{{ (base_default_route.stdout | regex_search('dev (\\S+)', '\\1') or ['eth0']) | first }}"
+
+- name: Install the funhau5-setup command
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/funhau5-setup"
+    dest: "{{ base_setup_command }}"
+    owner: root
+    group: root
+    mode: "0755"

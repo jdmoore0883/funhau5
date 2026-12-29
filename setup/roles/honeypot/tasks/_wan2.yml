@@ -1,0 +1,147 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Bring WAN 2's forwards in step with the exposed honeypots, through the
+# firewall module's expose or unexpose. Proxmox is the record: a honeypot
+# is exposed when its guest carries the tag "exposed"; its forwards follow
+# from its module's manifest: forwards (single ports, each to the same port
+# on the guest, or from the port on WAN 2 the operator set, or off: its
+# ports.json; a port belongs to one exposed honeypot at a time) and
+# catch_all (every other TCP port, to the same port on the guest; one holder
+# at a time, always last). WAN 1's forwards are passed along as they are
+# (the module leaves WANs not named in change alone).
+# In:  hp_guests (_find.yml), hp_seg_id (the honeypot this call is about),
+#      hp_wan2_entry (expose: it is exposed afterwards; unexpose: it isn't),
+#      fw_check_input (_firewall.yml).
+# Out: fw_results (the module's results), or nothing to do if the honeypot
+#      has no forwards.
+
+- name: The exposed honeypots afterwards
+  ansible.builtin.set_fact:
+    hp_x_guests: >-
+      {{ hp_guests | selectattr('tags', 'search', '(^|;)' ~ honeypot_exposed_tag ~ '(;|$)')
+      | rejectattr('tags', 'search', '(^|;)' ~ hp_seg_id ~ '(;|$)') | list
+      + (hp_guests | selectattr('tags', 'search', '(^|;)' ~ hp_seg_id ~ '(;|$)') | list
+      if hp_wan2_entry == 'expose' else []) }}
+    # The honeypot this call is about, as if it were exposed (its forwards'
+    # names, for change).
+    hp_x_target: "{{ hp_guests | selectattr('tags', 'search', '(^|;)' ~ hp_seg_id ~ '(;|$)') | list }}"
+
+- name: Their segments and modules
+  ansible.builtin.set_fact:
+    hp_x_list: >-
+      {%- set ns = namespace(l=[]) -%}
+      {%- for g in hp_x_guests + hp_x_target -%}
+      {%- set tags = g.tags.split(';') | map('trim') | list -%}
+      {%- set ns.l = ns.l + [{'after': loop.index <= hp_x_guests | length, 'seg': tags | select('match', '^hp[0-9]{2}$') | first | default(''),
+        'module': tags | select('match', '^honeypot_[a-z0-9_]+$') | first | default(''),
+        'vmid': g.vmid}] -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Stop if one of them has no segment or module tag
+  ansible.builtin.fail:
+    msg: >-
+      Guest {{ (hp_x_list | selectattr('seg', 'equalto', '') | list + hp_x_list | selectattr('module', 'equalto', '') | list)
+      | map(attribute='vmid') | join(', ') }} lacks its segment or module tag. Check it in Proxmox.
+  when: hp_x_list | selectattr('seg', 'equalto', '') | list | length > 0
+    or hp_x_list | selectattr('module', 'equalto', '') | list | length > 0
+
+- name: Read their modules' manifests
+  ansible.builtin.slurp:
+    src: "{{ honeypot_modules_dir }}/{{ item }}/manifest.yml"
+  loop: "{{ hp_x_list | map(attribute='module') | unique | list }}"
+  register: hp_x_manifests
+
+# Each honeypot's ports on WAN 2, as the operator set them (T-079; kept by
+# create in its folder): a forward's outside port, 0 for off. A honeypot
+# without the file (made before) has the module's ports.
+- name: Read their forwards' ports
+  ansible.builtin.slurp:
+    src: "{{ honeypot_state_dir }}/{{ item }}/ports.json"
+  loop: "{{ hp_x_list | map(attribute='seg') | unique | list }}"
+  register: hp_x_ports
+  failed_when: false
+
+- name: Their forwards on WAN 2
+  ansible.builtin.set_fact:
+    hp_x_forwards: >-
+      {%- set mf = dict(hp_x_manifests.results | map(attribute='item')
+        | zip(hp_x_manifests.results | map(attribute='content') | map('b64decode') | map('from_yaml'))) -%}
+      {%- set pns = namespace(pf={}) -%}
+      {%- for r in hp_x_ports.results if r.content is defined -%}
+      {%- set given = r.content | b64decode | from_json -%}
+      {%- if given is sequence and given is not string -%}
+      {%- set pns.pf = pns.pf | combine({r.item: dict(given | map(attribute='port') | map('int')
+        | zip(given | map(attribute='outside') | map('int')))}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set pf = pns.pf -%}
+      {%- set ns = namespace(l=[]) -%}
+      {%- for h in hp_x_list -%}
+      {%- set n = h.seg[2:] | int -%}
+      {%- set off = (n - 1) * 4 -%}
+      {%- set addr = (segment_zone_base.split('.'))[:2] | join('.') ~ '.' ~ (off // 256) ~ '.' ~ (off % 256 + 2) -%}
+      {%- for f in mf[h.module].forwards | default([], true) -%}
+      {%- set outside = (pf[h.seg] | default({})).get(f.port | int, f.port | int) -%}
+      {%- if outside > 0 -%}
+      {%- set ns.l = ns.l + [{'after': h.after, 'seg': h.seg, 'forward': {'name': h.seg | upper ~ ' ' ~ f.name, 'from': 'wan2',
+        'protocol': f.protocol, 'port': outside, 'to': addr, 'to_port': f.port | int}}] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if mf[h.module].catch_all | default(false) | bool -%}
+      {%- set ns.l = ns.l + [{'after': h.after, 'seg': h.seg, 'forward': {'name': h.seg | upper ~ ' catch-all', 'from': 'wan2',
+        'protocol': 'tcp', 'port': 'all', 'catch_all': true, 'to': addr}}] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Keep WAN 2's forwards (the catch-all last), and this honeypot's
+  ansible.builtin.set_fact:
+    hp_wan2_forwards: >-
+      {{ (hp_x_forwards | selectattr('after') | rejectattr('forward.catch_all', 'defined') | list
+      + hp_x_forwards | selectattr('after') | selectattr('forward.catch_all', 'defined') | list)
+      | map(attribute='forward') | unique(attribute='name') | list }}
+    hp_own_forwards: >-
+      {{ hp_x_forwards | selectattr('seg', 'equalto', hp_seg_id) | map(attribute='forward')
+      | unique(attribute='name') | list }}
+
+- name: Stop if more than one honeypot would hold the catch-all
+  ansible.builtin.fail:
+    msg: >-
+      Only one honeypot can hold WAN 2's catch-all; it is held by
+      {{ hp_wan2_forwards | selectattr('catch_all', 'defined') | map(attribute='name') | join(', ') }}.
+  when: hp_wan2_forwards | selectattr('catch_all', 'defined') | list | length > 1
+
+- name: The single ports more than one of them asks for
+  ansible.builtin.set_fact:
+    hp_x_taken: >-
+      {%- set ns = namespace(l=[]) -%}
+      {%- for p in hp_wan2_forwards | rejectattr('catch_all', 'defined') | groupby('port') -%}
+      {%- if p[1] | length > 1 -%}
+      {%- set ns.l = ns.l + [p[0] | string ~ ' (' ~ p[1] | map(attribute='name') | join(', ') ~ ')'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Stop if two honeypots want the same port
+  ansible.builtin.fail:
+    msg: "Only one honeypot can have a port on WAN 2. Asked for twice: {{ hp_x_taken | join('; ') }}. Disable one of them first."
+  when: hp_x_taken | length > 0
+
+- name: "Nothing to forward for {{ hp_seg_id | upper }}"
+  ansible.builtin.set_fact:
+    fw_results: {changed: false, detail: "no forwards (its module offers none)"}
+  when: hp_own_forwards | length == 0
+
+- name: "Ask the firewall module to {{ hp_wan2_entry }} {{ hp_seg_id | upper }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: module_call.yml
+    mc_entry: "{{ hp_wan2_entry }}"
+    mc_input: >-
+      {{ fw_check_input | combine({'forwards': firewall_forwards + hp_wan2_forwards,
+      'change': hp_own_forwards | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'from'])
+      | map('items2dict') | list}) }}
+  when: hp_own_forwards | length > 0

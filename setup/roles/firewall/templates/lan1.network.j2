@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2 (the firewall section); rewritten on every run.
+# Funhau5: LAN 1 (management), behind the firewall.
+[Match]
+MACAddress={{ fw_main_mac }}
+
+[Network]
+Address={{ firewall_lan1_main }}/{{ firewall_lan1_prefix }}
+DHCP=no
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+# The management DNS (the gatekeeper's, T-073): asked alongside the first
+# NIC's servers while there is one, alone once the back gate unplugs it (T-094).
+DNS={{ firewall_lan1_fw }}
+
+# Standby default route (T-094): unused while the first NIC's (lower metric)
+# is there; once the back gate unplugs that NIC, everything goes by the gatekeeper.
+[Route]
+Gateway={{ firewall_lan1_fw }}
+Metric={{ firewall_standby_metric }}
+
+# Zone 2 (the honeypots and the DNS resolver) is behind the firewall.
+[Route]
+Destination={{ firewall_zone2_net }}
+Gateway={{ firewall_lan1_fw }}
+
+# Replies from this address go back through the firewall.
+[Route]
+Destination={{ firewall_lan1_net }}.0/{{ firewall_lan1_prefix }}
+Scope=link
+Table={{ firewall_lan1_table }}
+
+[Route]
+Gateway={{ firewall_lan1_fw }}
+GatewayOnLink=yes
+Table={{ firewall_lan1_table }}
+
+[RoutingPolicyRule]
+From={{ firewall_lan1_main }}/32
+Table={{ firewall_lan1_table }}
+Priority=1000

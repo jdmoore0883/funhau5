@@ -1,0 +1,60 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The operator's password hash, for their own login on the firewall (same
+# password as here). Copied from /etc/shadow when it is SHA-256 or SHA-512
+# crypt (Proxmox sets Stage 1's password as SHA-256); otherwise asked for at
+# the terminal and hashed with SHA-512. Nothing is saved: a later password
+# change here doesn't reach the firewall.
+
+- name: Read the operator's password hash
+  ansible.builtin.getent:
+    database: shadow
+    key: "{{ funhau5_operator }}"
+  no_log: true
+
+- name: Keep it if the firewall can read it
+  ansible.builtin.set_fact:
+    fw_operator_hash: "{{ ansible_facts.getent_shadow[funhau5_operator][0] }}"
+  when: ansible_facts.getent_shadow[funhau5_operator][0] is match('^[$][56][$]')
+  no_log: true
+
+- name: Otherwise ask for a password
+  when: fw_operator_hash | default('') == ''
+  block:
+    - name: Ask for the operator's firewall password
+      ansible.builtin.pause:
+        prompt: >-
+          Your password here can't be copied to the firewall (its hash type isn't one it reads).
+          Password for {{ funhau5_operator }} on the firewall
+        echo: false
+      register: fw_pw1
+      no_log: true
+
+    - name: Ask for it again
+      ansible.builtin.pause:
+        prompt: Type it again
+        echo: false
+      register: fw_pw2
+      no_log: true
+
+    - name: Stop if the passwords are empty or don't match
+      ansible.builtin.fail:
+        msg: The passwords were empty or didn't match. Press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: fw_pw1.user_input | length == 0 or fw_pw1.user_input != fw_pw2.user_input
+
+    - name: Hash the password (SHA-512)
+      ansible.builtin.command:
+        argv: [openssl, passwd, -6, -stdin]
+        stdin: "{{ fw_pw1.user_input }}"
+      register: fw_pw_hash
+      changed_when: false
+      no_log: true
+
+    - name: Keep the hash
+      ansible.builtin.set_fact:
+        fw_operator_hash: "{{ fw_pw_hash.stdout | trim }}"
+        fw_pw1: {}
+        fw_pw2: {}
+      no_log: true

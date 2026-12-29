@@ -1,0 +1,51 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Inside the DNS resolver (run over SSH from the main server). The values
+# shared with the main server (its name, address, user, key, the clients'
+# network, the main server's address, upstream, log days) come with the host
+# from the resolver section (connect.yml).
+
+resolver_guest_packages:
+  - sudo
+  - unbound
+  - dns-root-data
+  - dnsdist
+  - fstrm-bin
+  - python3-dnspython
+  - nftables
+  - bind9-dnsutils
+  - unattended-upgrades
+  - openssh-server
+
+# In Proxmox's standard template, not needed here.
+resolver_guest_remove:
+  - postfix
+
+# dnsdist listens on the resolver's address and logs every query and reply
+# (dnstap, through a local socket to fstrm_capture: the full record; and a
+# second feed to dnslog, below), then asks Unbound on 127.0.0.1. Its console is on 127.0.0.1 only.
+resolver_guest_console: 127.0.0.1:5199
+resolver_guest_console_key: /etc/dnsdist/console.key
+# The honeypots whose DNS replies are let through (those with internet
+# access); everyone else's are dropped. Written by the core (honeypot role,
+# _dns.yml).
+resolver_guest_allow_list: /etc/dnsdist/allow.list
+resolver_guest_dnstap_user: dnstap
+resolver_guest_dnstap_socket: /run/dnstap/dnstap.sock
+resolver_guest_dnstap_dir: /var/log/dnstap
+# A new log file every hour.
+resolver_guest_dnstap_split: 3600
+
+# dnslog: one JSON line per lookup in the file the main server streams (the
+# resolver's manifest names it). The stream's account reads it through the
+# group; dnsdist reaches the socket the same way.
+resolver_guest_dnslog_user: dnslog
+resolver_guest_dnslog_socket: /run/dnslog/dnslog.sock
+resolver_guest_dnslog_file: "{{ resolver_logs[0] }}"
+resolver_guest_dnslog_bin: /usr/local/libexec/dnslog
+resolver_guest_stream_home: "/var/lib/{{ resolver_stream_user }}"
+
+# The health check: a name looked up through dnsdist.
+resolver_guest_check_name: debian.org

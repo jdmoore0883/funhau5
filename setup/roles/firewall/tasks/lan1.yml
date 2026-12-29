@@ -1,0 +1,17 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The LAN 1 bridge on the host (management: the gatekeeper, the main server,
+# the host's own LAN 1 address).
+
+- name: The LAN 1 bridge
+  ansible.builtin.include_tasks: bridge.yml
+  vars:
+    br_label: LAN 1
+    br_comment: "{{ firewall_lan1_comment }}"
+    br_cidr: "{{ firewall_lan1_host }}/{{ firewall_lan1_prefix }}"
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    fw_lan1_bridge: "{{ br_iface }}"

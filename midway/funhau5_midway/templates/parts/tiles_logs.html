@@ -1,0 +1,15 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A device's log folder: what is kept, and whether the parser keeps up. #}
+<div class="host-strip panel" aria-label="Logs">
+  {%- if summary %}
+  <div class="tile"><div class="tile-label">{{ 'Lookups' if dev.dns else 'Events' }} kept</div><div class="tile-value num">{{ '{:,}'.format(summary.events | default(0) | int) }}</div>{% if summary.db_bytes is defined %}<div class="sub">{{ summary.db_bytes | nbytes }}</div>{% endif %}</div>
+  <div class="tile"><div class="tile-label">Last {{ 'lookup' if dev.dns else 'event' }}</div><div class="tile-value num">{{ summary.last_event | ago if summary.last_event else '–' }}</div></div>
+  <div class="tile"><div class="tile-label">Parser</div><div class="tile-value num">{{ summary.updated | ago if summary.updated else '–' }}</div>{% if summary.stale %}<div class="sub check-failed">not updated: is the parser running?</div>{% endif %}</div>
+  {%- else %}
+  <div class="tile"><div class="muted">{{ 'No log summary yet.' if dev.folder else 'It has no log folder.' }}</div></div>
+  {%- endif %}
+  {%- if dev.folder %}
+  <div class="tile"><div class="tile-label">Folder</div><div class="tile-value"><a href="{{ url_for('main.log_page', folder=dev.folder) }}">{{ dev.folder }}</a></div>{% if row.module %}<div class="sub"><a href="{{ url_for('main.logs_list', module=row.module) }}">all of this module's logs</a></div>{% endif %}</div>
+  {%- endif %}
+</div>

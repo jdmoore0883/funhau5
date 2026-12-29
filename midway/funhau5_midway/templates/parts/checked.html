@@ -1,0 +1,9 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- When a router was last checked: on its own page row.check, its saved
+    status; elsewhere data.check (the front page's: the one to look at). #}
+{%- set c = row.check if row is defined and row.check is defined else data.check %}
+{%- if c is none %}<span class="sub">not checked yet</span>
+{%- elif c.ok %}<span class="sub" title="{{ c.message }}">checked {{ c.checked | ago }}</span>
+{%- else %}<span class="sub check-failed" title="{{ c.message }}">check failed {{ c.checked | ago }}{% if c.good %}; figures from {{ c.good | ago }}{% endif %}</span>
+{%- endif %}

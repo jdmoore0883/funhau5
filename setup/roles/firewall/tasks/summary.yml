@@ -1,0 +1,60 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The gatekeeper's and the firewall's part of the end-of-run summary, written
+# for setup.sh to print (Ansible hides tasks that change nothing). No
+# secrets in it.
+
+- name: Read the fingerprints
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: ["{{ firewall_api_file }}", "{{ gatekeeper_api_file }}"]
+  register: fw_api_raw
+  no_log: true
+
+- name: Keep the fingerprints
+  ansible.builtin.set_fact:
+    fw_summary_fps: >-
+      {%- set ns = namespace(f=[]) -%}
+      {%- for r in fw_api_raw.results -%}
+      {%- set ns.f = ns.f + [(r.content | b64decode).splitlines() | select('match', '^FIREWALL_FINGERPRINT=')
+        | first | default('=unknown') | regex_replace('^[^=]*=', '')] -%}
+      {%- endfor -%}
+      {{ ns.f }}
+
+- name: Write the firewall summary
+  ansible.builtin.copy:
+    dest: "{{ fw_summary_file }}"
+    owner: "{{ funhau5_operator }}"
+    mode: "0644"
+    content: |
+      Gatekeeper (WAN 1, LAN 1): container {{ gk_vmid }} ({{ gatekeeper_name }}),
+        {{ gk_status_results.version | default(gk_manifest.title | default(gatekeeper_module)) }}.
+        WAN 1: MAC {{ fw_wan1_mac | default('unknown', true) }},
+          address {{ gk_status_results.addresses.wan1 | default('unknown', true) }}.
+      {% for f in gatekeeper_forwards %}
+        {{ f.name }}: {{ f.protocol | upper }} port {{ f.port }} on WAN 1.
+      {% endfor %}
+        Gatekeeper web UI (LuCI), from this VM: https://{{ firewall_lan1_fw }}
+        Its certificate's SHA-256 fingerprint:
+        {{ fw_summary_fps[1] }}
+        Log in as {{ funhau5_operator }} with your own password; root's password:
+        sudo cat {{ gatekeeper_root_file }}
+
+      Firewall (WAN 2, the honeypots): VM {{ fw_vmid }} ({{ firewall_name }}),
+        {{ fw_results.version | default(fw_manifest.title | default(firewall_module)) }}.
+        WAN 2: MAC {{ fw_wan2_mac | default('unknown', true) }},
+          address {{ fw_results.addresses.wan2 | default('unknown, see the firewall dashboard', true) }}.
+        To keep the WAN addresses, reserve them for these MACs on your router.
+      {% if fw_log_detail is defined %}
+        Remote logging: {{ fw_log_detail }}.
+      {% endif %}
+      {% if fw_agent_detail is defined %}
+        Guest agent: {{ fw_agent_detail }}.
+      {% endif %}
+        Firewall web UI, from this VM: https://{{ firewall_transit_fw }}
+        Its certificate's SHA-256 fingerprint:
+        {{ fw_summary_fps[0] }}
+        Log in as {{ funhau5_operator }} with your own password, or as root:
+        root password: sudo cat {{ firewall_root_file }}

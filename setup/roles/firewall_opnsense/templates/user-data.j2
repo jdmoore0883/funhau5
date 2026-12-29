@@ -1,0 +1,27 @@
+#cloud-config
+{#
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 jdmoore0883
+
+  Read by FreeBSD's nuageinit on first boot: DHCP on WAN, our config.xml put
+  in /conf, FreeBSD's default user removed, then opnsense-bootstrap (with a
+  full PATH), which installs OPNsense and reboots into it.
+#}
+network:
+  ethernets:
+    {{ opn_wan_if }}:
+      dhcp4: true
+write_files:
+  - path: /root/opnsense-bootstrap.sh
+    permissions: "0700"
+    encoding: b64
+    content: {{ opn_bootstrap.content }}
+  - path: /root/funhau5-config.xml
+    permissions: "0600"
+    encoding: b64
+    content: {{ opn_config.content }}
+runcmd:
+  - date > /root/bootstrap-start
+  - mkdir -p /conf && install -m 0640 /root/funhau5-config.xml /conf/config.xml && rm -f /root/funhau5-config.xml
+  - pw userdel -n freebsd -r || true
+  - env PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin sh /root/opnsense-bootstrap.sh -y -r {{ opnsense_release }} > /root/opnsense-bootstrap.log 2>&1

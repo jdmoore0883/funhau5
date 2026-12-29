@@ -1,0 +1,187 @@
+<?xml version="1.0"?>
+{#
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 jdmoore0883
+
+  OPNsense's first config.xml, from 26.7's config.xml.sample: interfaces
+  assigned (WAN = its uplink, the transit link to the gatekeeper, by a static
+  address with the gatekeeper as its default gateway; WAN2 = the honeypots'
+  uplink by DHCP, if given; no LAN since T-071), private and bogon networks
+  not blocked on either WAN (the transit link is in bogon space, WAN 2 sits
+  on the user's LAN), the API and web UI allowed on WAN from the main server
+  only (a WAN has no anti-lockout rule), nothing allowed in on WAN2 (no
+  rules), the root password, the API user, the operator's own login (full
+  rights), our web UI certificate, its own DNS servers (from the core: the
+  gatekeeper). No IPv6 for now.
+#}
+<opnsense>
+  <theme>opnsense</theme>
+  <system>
+    <optimization>normal</optimization>
+    <hostname>{{ funhau5_input.firewall.name }}</hostname>
+    <domain>{{ funhau5_input.firewall.domain | default('internal') }}</domain>
+{#- Its own DNS (T-073): the servers the core gives (the gatekeeper's transit
+    address), never the ones WAN 2's DHCP offers (they would be asked through
+    WAN 2), and not its own Unbound, which serves the resolver's segment only. #}
+{%- for server in funhau5_input.dns.servers | default([]) %}
+    <dnsserver>{{ server }}</dnsserver>
+{%- endfor %}
+    <dnslocalhost>1</dnslocalhost>
+    <group>
+      <name>admins</name>
+      <description>System Administrators</description>
+      <scope>system</scope>
+      <gid>1999</gid>
+      <member>0</member>
+      <priv>page-all</priv>
+    </group>
+    <user>
+      <name>root</name>
+      <descr>System Administrator</descr>
+      <scope>system</scope>
+      <groupname>admins</groupname>
+      <password>{{ funhau5_input.logins.root_hash }}</password>
+      <uid>0</uid>
+    </user>
+    <user>
+      <name>{{ funhau5_input.api.user }}</name>
+      <descr>Funhau5: API user for the main server (no password, no login)</descr>
+      <scope>user</scope>
+      <disabled>0</disabled>
+      <uid>2000</uid>
+      <priv>page-all</priv>
+      <apikeys>{{ opn_api.FIREWALL_KEY }}|{{ funhau5_input.api.secret_hash }}||Funhau5 Stage 2</apikeys>
+    </user>
+    <user>
+      <name>{{ funhau5_input.logins.operator.name }}</name>
+      <descr>Funhau5 operator (same password as on the main server)</descr>
+      <scope>user</scope>
+      <disabled>0</disabled>
+      <password>{{ funhau5_input.logins.operator.hash }}</password>
+      <uid>2001</uid>
+      <priv>page-all</priv>
+    </user>
+    <nextuid>2002</nextuid>
+    <nextgid>2000</nextgid>
+    <timezone>{{ funhau5_input.firewall.timezone | default('Etc/UTC') }}</timezone>
+    <timeservers>{{ opnsense_timeservers }}</timeservers>
+    <webgui>
+      <protocol>https</protocol>
+      <ssl-certref>{{ opn_cert_ref }}</ssl-certref>
+      {#- No LAN: OPNsense would put its anti-lockout rule (web UI open to
+          anyone) on its first other interface, the honeypots' WAN. The API
+          rule on the uplink lets the main server in instead. #}
+      <noantilockout>1</noantilockout>
+    </webgui>
+    <disablenatreflection>yes</disablenatreflection>
+    <usevirtualterminal>1</usevirtualterminal>
+    <disableconsolemenu/>
+    <powerd_ac_mode>hadp</powerd_ac_mode>
+    <powerd_battery_mode>hadp</powerd_battery_mode>
+    <powerd_normal_mode>hadp</powerd_normal_mode>
+    <bogons>
+      <interval>monthly</interval>
+    </bogons>
+    <pf_share_forward>1</pf_share_forward>
+    <lb_use_sticky>1</lb_use_sticky>
+    <ssh>
+      <group>admins</group>
+    </ssh>
+  </system>
+  <interfaces>
+    <wan>
+      <enable>1</enable>
+      <if>{{ opn_wan_if }}</if>
+      <descr/>
+      <spoofmac/>
+      <ipaddr>{{ opn_uplink.address }}</ipaddr>
+      <subnet>{{ opn_uplink.prefix }}</subnet>
+      <gateway>WAN_STATIC</gateway>
+    </wan>
+{% if opn_wan2_if %}
+    <opt1>
+      <enable>1</enable>
+      <if>{{ opn_wan2_if }}</if>
+      <descr>WAN2</descr>
+      <spoofmac/>
+      <ipaddr>dhcp</ipaddr>
+      <dhcphostname/>
+    </opt1>
+{% endif %}
+  </interfaces>
+  <gateways>
+    <gateway_item uuid="{{ (opn_seed ~ '-gateway') | to_uuid }}">
+      <disabled>0</disabled>
+      <name>WAN_STATIC</name>
+      <descr>Funhau5: the gatekeeper, over the transit link</descr>
+      <interface>wan</interface>
+      <ipprotocol>inet</ipprotocol>
+      <gateway>{{ opn_uplink.gateway }}</gateway>
+      <defaultgw>1</defaultgw>
+      <priority>200</priority>
+      <weight>1</weight>
+      <monitor_disable>1</monitor_disable>
+    </gateway_item>
+  </gateways>
+  <unbound>
+    <enable>1</enable>
+  </unbound>
+  <nat>
+    <outbound>
+      <mode>hybrid</mode>
+    </outbound>
+  </nat>
+  <filter>
+  </filter>
+  <rrd>
+    <enable/>
+  </rrd>
+  <ntpd>
+    <prefer>{{ opnsense_timeservers.split(' ') | first }}</prefer>
+    <ispool>{{ opnsense_timeservers }}</ispool>
+  </ntpd>
+  <cert uuid="{{ (opn_seed ~ '-cert') | to_uuid }}">
+    <refid>{{ opn_cert_ref }}</refid>
+    <descr>Funhau5: web UI ({{ funhau5_input.firewall.name }})</descr>
+    <crt>{{ opn_cert.results[0].content }}</crt>
+    <prv>{{ opn_cert.results[1].content }}</prv>
+  </cert>
+  <OPNsense>
+    <Firewall>
+      <Filter>
+        <rules>
+          <rule>
+            <enabled>1</enabled>
+            <statetype>keep</statetype>
+            <state-policy/>
+            <sequence>1</sequence>
+            <action>pass</action>
+            <quick>1</quick>
+            <interfacenot>0</interfacenot>
+            <interface>wan</interface>
+            <direction>in</direction>
+            <ipprotocol>inet</ipprotocol>
+            <protocol>tcp</protocol>
+            <source_net>{{ funhau5_input.api.from }}</source_net>
+            <source_not>0</source_not>
+            <source_port/>
+            <destination_net>(self)</destination_net>
+            <destination_not>0</destination_not>
+            <destination_port>443</destination_port>
+            <disablereplyto>0</disablereplyto>
+            <log>1</log>
+            <allowopts>0</allowopts>
+            <nosync>0</nosync>
+            <nopfsync>0</nopfsync>
+            <statetimeout/>
+            <tcpflags_any>0</tcpflags_any>
+            <description>Funhau5: the API and web UI, from the main server</description>
+          </rule>
+        </rules>
+        <snatrules/>
+        <npt/>
+        <onetoone/>
+      </Filter>
+    </Firewall>
+  </OPNsense>
+</opnsense>

@@ -1,0 +1,73 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The host page's back gate section (T-094 B3): its state, the request
+    waiting for the host and the last one's outcome, and the switch. Polls
+    itself: every 3 seconds while a request waits or a close isn't kept, every
+    30 seconds otherwise. An open popup stays open (parts/prompt.html). #}
+{%- from "parts/prompt.html" import prompt with context %}
+{%- set host_addr = gate.bridge_address or "the host's own address on your network" %}
+{%- set main_addr = facts.first_card or "the main server's own address on your network" %}
+{%- set wan1 = gate.wan1 or "WAN 1's address" %}
+<div class="panel backgate" hx-get="{{ url_for('main.backgate_switch') }}" hx-trigger="every {{ '3s' if gate.pending or gate.closing else '30s' }}" hx-swap="outerHTML">
+  {%- if refused %}
+  <p class="alert" role="alert">{{ refused }}</p>
+  {%- endif %}
+  {%- if not gate.known %}
+  <p class="sub">The back gate's state isn't known yet: the host writes it here within a minute or so. On the host, <code>funhau5-backgate</code> shows it.</p>
+  {%- else %}
+  {%- if gate.open %}
+  <p><strong>Open.</strong> The Proxmox host ({{ host_addr }}) and the main server ({{ main_addr }}) can also be reached directly on your network, not only through WAN 1. Close it once the setup is done: everything is then reached through WAN 1 ({{ wan1 }}).</p>
+  {%- elif gate.closing %}
+  <p><strong>Closed, not kept yet.</strong> It opens again at {{ gate.deadline | clock }} unless you press Keep in the banner above.</p>
+  {%- else %}
+  <p>Closed: everything is reached through WAN 1 ({{ wan1 }}).</p>
+  {%- endif %}
+  {%- if gate.pending %}
+  <p aria-live="polite"><span class="jobbar-label">Waiting for the host…</span> {{ gate.pending.asked }}, asked {{ gate.pending.asked_at | clock }}. The host reads requests every minute; this page updates by itself.</p>
+  {%- elif gate.outcome %}
+  <div class="backgate-outcome{% if not gate.outcome.ok %} backgate-outcome-bad{% endif %}" aria-live="polite">
+    <p><strong>{{ gate.outcome.asked }}: {{ 'done' if gate.outcome.ok else gate.outcome.result }}</strong> ({{ gate.outcome.at | clock }})</p>
+    <p class="backgate-message">{{ gate.outcome.message }}</p>
+  </div>
+  {%- endif %}
+  {%- if not gate.pending %}
+  <div class="backgate-actions">
+    {%- if gate.open %}
+    {%- call prompt("Close the back gate", "Close the back gate?", url_for('main.backgate_ask'), "Close it", button_class="button") %}
+    <input type="hidden" name="action" value="close">
+    <p>Closing takes the back gate's addresses off your network: everything is then reached through WAN 1 only.</p>
+    <p><strong>Stop working:</strong></p>
+    <ul>
+      <li>Proxmox's web UI at https://{{ host_addr }}:8006, and SSH to {{ host_addr }} (the host)</li>
+      <li>The Midway at https://{{ main_addr }}/, RDP and SSH to {{ main_addr }} (the main server's first card, unplugged)</li>
+      <li>Every bookmark, and Rollout's summary, that uses them</li>
+    </ul>
+    <p><strong>Use instead, through WAN 1 ({{ wan1 }}):</strong></p>
+    <ul>
+      <li>The Midway: https://{{ wan1 }}/</li>
+      <li>RDP: {{ wan1 }}:3389</li>
+      <li>SSH to the main server: <code>ssh ringmaster@{{ wan1 }}</code></li>
+      <li>Proxmox's web UI: https://{{ wan1 }}:8006</li>
+      <li>SSH to the host: <code>ssh -p 2222 root@{{ wan1 }}</code></li>
+    </ul>
+    <p><strong>Reserve {{ wan1 }}</strong> for the gatekeeper in your router's DHCP{% if facts.wan1_mac %} (its WAN 1 MAC: <code>{{ facts.wan1_mac }}</code>){% endif %}: if it changes, all of these move with it.</p>
+    <p><strong>The way back:</strong> the Proxmox host's console. Log in as root and run <code>funhau5-backgate open</code>.</p>
+    <p><strong>{{ confirm_minutes }} minutes:</strong> once it is closed, open the Midway through WAN 1 and press Keep within {{ confirm_minutes }} minutes, or the back gate opens again by itself. The host acts on the request within a minute.</p>
+    {%- if on_first_card %}
+    <p class="alert"><strong>This page will go away:</strong> it was opened on {{ facts.first_card }}, which stops working. Press Keep at <a href="https://{{ gate.wan1 }}/{{ url_for('main.host_page')[1:] }}">https://{{ gate.wan1 }}/</a> instead.</p>
+    {%- endif %}
+    <p><label><input type="checkbox" name="understood" value="on" required> I have read what stops working and have a way back.</label></p>
+    {%- endcall %}
+    {%- elif not gate.closing %}
+    {%- call prompt("Open the back gate", "Open the back gate?", url_for('main.backgate_ask'), "Open it", button_class="button button-quiet") %}
+    <input type="hidden" name="action" value="open">
+    <p>The Proxmox host gets its own address on your network again, and the main server's first card is plugged back in. Use it for recovery or development; close it again afterwards.</p>
+    <p><label><input type="checkbox" name="restore" value="on" checked> Restore the original fixed settings</label></p>
+    <p class="sub">Unticked, the host takes an address by DHCP.</p>
+    {%- endcall %}
+    {%- endif %}
+  </div>
+  {%- endif %}
+  <p class="sub">Last heard from the host: {% if gate.last_heard %}{{ gate.last_heard | clock }} ({{ gate.last_heard | ago }}){% else %}never{% endif %}.</p>
+  {%- endif %}
+</div>

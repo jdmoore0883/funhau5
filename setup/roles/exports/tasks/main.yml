@@ -1,0 +1,208 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The exports section (Bigtop exports, T-066), after the log section:
+#   1. Fluent Bit from its own signed repository, the version pinned; the
+#      package's own unit masked (it would run as root);
+#   2. its user (crier) and folders: its settings (/etc/funhau5/exports, the
+#      runner's), its folder on the log disk (one project quota), an export/
+#      folder in every log folder;
+#   3. its unit, funhau5-crier, started only once the runner has written its
+#      config (a log server on); restarted here after an update.
+
+- name: Exports section
+  block:
+    - name: Fluent Bit's signing key (shipped, never downloaded)
+      ansible.builtin.copy:
+        src: fluentbit.asc
+        dest: "{{ exports_key_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Fluent Bit's repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/fluentbit.sources
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Fluent Bit (Bigtop exports); Funhau5 Stage 2 keeps this file.
+          Types: deb
+          URIs: {{ exports_repo_url }}
+          Suites: {{ exports_repo_suite }}
+          Components: main
+          Signed-By: {{ exports_key_file }}
+      register: exports_repo
+
+    - name: Pin Fluent Bit's version (moved up on purpose)
+      ansible.builtin.copy:
+        dest: /etc/apt/preferences.d/fluentbit.pref
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          Package: fluent-bit
+          Pin: version {{ exports_version }}
+          Pin-Priority: 1001
+
+    - name: Install Fluent Bit
+      ansible.builtin.apt:
+        name: "fluent-bit={{ exports_version }}"
+        update_cache: "{{ exports_repo.changed }}"
+        install_recommends: false
+        allow_downgrade: true
+      register: exports_package
+      # A dry run before the first real one: the repository isn't there yet.
+      when: not (ansible_check_mode and exports_repo.changed)
+
+    - name: Mask the package's own unit (it runs as root)
+      ansible.builtin.systemd_service:
+        name: fluent-bit.service
+        state: stopped
+        enabled: false
+        masked: true
+      when: not ansible_check_mode
+
+    - name: Add its group
+      ansible.builtin.group:
+        name: "{{ exports_user }}"
+        system: true
+
+    - name: Add its user (no login, no home)
+      ansible.builtin.user:
+        name: "{{ exports_user }}"
+        group: "{{ exports_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: /nonexistent
+        create_home: false
+        comment: Funhau5 log exports
+
+    # A dry run before the first real one has no crier yet: what it would own
+    # is skipped then.
+    - name: Is crier there
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ exports_user }}"
+        fail_key: false
+
+    - name: Note it
+      ansible.builtin.set_fact:
+        exports_user_ready: >-
+          {{ not ansible_check_mode
+          or (ansible_facts.getent_passwd | default({}))[exports_user] | default(none) is not none }}
+
+    - name: The Funhau5 version (observer.version in exported events)
+      ansible.builtin.copy:
+        dest: "{{ exports_version_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ funhau5_version | default('unknown') }}\n"
+
+    - name: Its settings folder (the runner writes, crier reads)
+      when: exports_user_ready | bool
+      ansible.builtin.file:
+        path: "{{ exports_conf_dir }}"
+        state: directory
+        owner: root
+        group: "{{ exports_user }}"
+        mode: "0750"
+
+    - name: Is the log disk mounted with project quotas
+      ansible.builtin.command:
+        argv: [findmnt, -n, -o, "FSTYPE,OPTIONS", "{{ honeypot_logs_dir }}"]
+      register: exports_mount
+      changed_when: false
+      failed_when: false
+
+    - name: Its folder on the log disk
+      when: exports_mount.rc == 0 and exports_mount.stdout is search('^xfs .*prjquota') and exports_user_ready | bool
+      block:
+        - name: Is its folder there
+          ansible.builtin.stat:
+            path: "{{ exports_dir }}"
+          register: exports_dir_stat
+
+        - name: Add the folder
+          ansible.builtin.file:
+            path: "{{ exports_dir }}"
+            state: directory
+            owner: root
+            group: "{{ exports_user }}"
+            mode: "0750"
+
+        - name: Give it its own project quota
+          ansible.builtin.command:
+            argv: [xfs_quota, -x, -c, "project -s -p {{ exports_dir }} {{ exports_project }}", "{{ honeypot_logs_dir }}"]
+          when: not exports_dir_stat.stat.exists
+          changed_when: true
+
+        - name: Set the quota's limit
+          ansible.builtin.command:
+            argv: [xfs_quota, -x, -c, "limit -p bhard={{ exports_dir_bytes }} {{ exports_project }}", "{{ honeypot_logs_dir }}"]
+          changed_when: false
+
+        - name: Its parts (positions; the runner's test files)
+          ansible.builtin.file:
+            path: "{{ exports_dir }}/{{ item.name }}"
+            state: directory
+            owner: "{{ item.owner }}"
+            group: "{{ exports_user }}"
+            mode: "{{ item.mode }}"
+          loop:
+            - {name: db, owner: "{{ exports_user }}", mode: "0750"}
+            - {name: test, owner: root, mode: "2750"}
+
+        - name: No batches on disk (held in memory since T-066.6)
+          ansible.builtin.file:
+            path: "{{ exports_dir }}/chunks"
+            state: absent
+
+        - name: Find the log folders
+          ansible.builtin.find:
+            paths: "{{ honeypot_logs_dir }}"
+            file_type: directory
+            patterns: ['^(hp[0-9]{2}|dns|fw)-[0-9]{1,12}$']
+            use_regex: true
+          register: exports_folders
+
+        - name: An export folder in each (the parser writes, crier reads)
+          ansible.builtin.file:
+            path: "{{ item.path }}/export"
+            state: directory
+            owner: "{{ honeypot_logs_parse_user }}"
+            group: "{{ exports_user }}"
+            mode: "2750"
+          loop: "{{ exports_folders.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+
+    - name: Install its unit
+      ansible.builtin.template:
+        src: funhau5-crier.service.j2
+        dest: "/etc/systemd/system/{{ exports_unit }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      register: exports_unit_file
+
+    - name: Is there a config yet (a log server on)
+      ansible.builtin.stat:
+        path: "{{ exports_conf_dir }}/fluent-bit.yaml"
+      register: exports_conf
+
+    - name: Restart it after an update (only once it has a config)
+      ansible.builtin.systemd_service:
+        name: "{{ exports_unit }}.service"
+        enabled: true
+        state: "{{ 'restarted' if (exports_package.changed | default(false) or exports_unit_file.changed) else 'started' }}"
+        daemon_reload: "{{ exports_unit_file.changed }}"
+      when: exports_conf.stat.exists and not ansible_check_mode
+
+    - name: Reload systemd's units (no config yet)
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: exports_unit_file.changed and not exports_conf.stat.exists and not ansible_check_mode

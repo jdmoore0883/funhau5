@@ -1,0 +1,47 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Once the firewall reports WAN 2's address (check.yml): the gatekeeper's
+# WAN 1 rule, which drops anything arriving on WAN 1 from that address (the
+# hairpin guard, T-071). WAN 2 by DHCP may change address; every run, and the
+# Midway after a WAN 2 change (its runner, from core.json's "hairpin"), brings
+# the list up to date. Skipped
+# while WAN 2 has no address yet.
+
+- name: Keep WAN 2's address (and the firewall's status, for the summary)
+  ansible.builtin.set_fact:
+    gk_wan2_address: "{{ fw_results.addresses.wan2 | default('', true) }}"
+    gk_fw_status: "{{ fw_results }}"
+
+- name: "The gatekeeper's WAN 1 rule: no hairpin from WAN 2's address"
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: apply_policy
+    mc_input: >-
+      {{ gk_check_input | combine({'segment': {'name': 'wan1'}, 'lists': {'honeypot_wan': [gk_wan2_address]},
+      'rules': {'wan1': gatekeeper_rules.wan1}}) }}
+  when: gk_wan2_address is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+
+- name: "WAN 1's hairpin guard"
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('The gatekeeper drops anything on WAN 1 from WAN 2 (' ~ gk_wan2_address ~ ').')
+      if gk_wan2_address is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      else 'WAN 2 has no address yet; the gatekeeper gets it on the next run.' }}
+
+- name: Ask the gatekeeper for its status (WAN 1's address, for the summary)
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: status
+    mc_input: "{{ gk_check_input }}"
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    gk_status_results: "{{ fw_results }}"
+
+- name: Put the firewall's status back (for the summary)
+  ansible.builtin.set_fact:
+    fw_results: "{{ gk_fw_status }}"

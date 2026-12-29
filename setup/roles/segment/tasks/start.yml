@@ -1,0 +1,138 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# What creating and removing a segment both need first: the firewall
+# section's record (core.json: the module and its input), the DNS
+# resolver's address (its core.json), the module's
+# manifest, Proxmox, the firewall VM, the host's network settings and the
+# firewall VM's config. Proxmox is the record for segments: each one's
+# bridge carries "Funhau5 HP01" as its comment (a spare: "Funhau5 spare").
+# Out: fw_check_input, sg_resolver, fw_manifest, fw_vmid, fw_tmp, sg_nets, sg_fw_cfg,
+#      sg_segments (name: bridge), sg_spares (bridges), sg_fw_nics
+#      (bridge: netN).
+
+- name: Look for the firewall section's record
+  ansible.builtin.stat:
+    path: "{{ firewall_core_file }}"
+  register: sg_core_stat
+
+- name: Stop if the firewall section hasn't run
+  ansible.builtin.fail:
+    msg: "The firewall isn't set up yet ({{ firewall_core_file }} is missing). Finish setup first (the Midway's Setup page)."
+  when: not sg_core_stat.stat.exists
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ firewall_core_file }}"
+  register: sg_core_raw
+
+- name: Keep the firewall module and its input
+  ansible.builtin.set_fact:
+    fw_check_input: "{{ (sg_core_raw.content | b64decode | from_json).input }}"
+    sg_fw_module: "{{ (sg_core_raw.content | b64decode | from_json).module }}"
+
+- name: Stop if the firewall has no WAN 2
+  ansible.builtin.fail:
+    msg: The firewall has no WAN 2 yet. Run the firewall section first (sudo funhau5-setup firewall).
+  when: fw_check_input.segments | selectattr('role', 'equalto', 'honeypot_uplink') | list | length == 0
+
+- name: Look for the DNS resolver's record
+  ansible.builtin.stat:
+    path: "{{ segment_resolver_core_file }}"
+  register: sg_resolver_stat
+
+- name: Stop if there is no DNS resolver
+  ansible.builtin.fail:
+    msg: >-
+      The honeypots' DNS resolver isn't set up yet ({{ segment_resolver_core_file }} is missing).
+      Finish setup first (the Midway's Setup page).
+  when: not sg_resolver_stat.stat.exists
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ segment_resolver_core_file }}"
+  register: sg_resolver_raw
+
+- name: Keep the resolver's address
+  ansible.builtin.set_fact:
+    sg_resolver: "{{ (sg_resolver_raw.content | b64decode | from_json).address | default('') }}"
+
+- name: Stop if the resolver's record has no address
+  ansible.builtin.fail:
+    msg: "{{ segment_resolver_core_file }} has no valid address. Run the resolver section again (sudo funhau5-setup resolver)."
+  when: sg_resolver is not match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+
+- name: Read the firewall module's manifest
+  ansible.builtin.include_vars:
+    file: "{{ firewall_modules_dir }}/{{ sg_fw_module }}/manifest.yml"
+    name: fw_manifest
+
+- name: Stop if the firewall module can't do segments
+  ansible.builtin.fail:
+    msg: >-
+      The firewall module {{ sg_fw_module }} lacks add_segment, apply_policy or remove_segment.
+      Run the firewall section first, to update it (sudo funhau5-setup firewall).
+  when: not (fw_manifest.entry_points | default([]) is superset(['add_segment', 'apply_policy', 'remove_segment']))
+
+- name: Add a temporary folder (root only)
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-segment.
+  register: sg_tmp_dir
+
+- name: Keep it (the firewall section's tasks use it too)
+  ansible.builtin.set_fact:
+    fw_tmp: "{{ sg_tmp_dir.path }}"
+
+- name: Proxmox
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: proxmox.yml
+
+- name: Firewall VM
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: find_firewall.yml
+
+- name: Stop if there is no firewall VM
+  ansible.builtin.fail:
+    msg: No firewall VM ({{ firewall_name }}). Finish setup first (the Midway's Setup page).
+  when: fw_vmid == ''
+
+- name: Read the host's network settings
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    sg_nets: "{{ pve_data }}"
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Keep it, and find the segments, the spares and the firewall's NICs on them
+  ansible.builtin.set_fact:
+    sg_fw_cfg: "{{ pve_data }}"
+    sg_segments: >-
+      {{ dict(sg_bridges | selectattr('comments', 'match', '^' ~ (segment_bridge_comment | regex_escape) ~ ' HP[0-9]{2}\s*$')
+      | map(attribute='comments') | map('trim') | map('regex_replace', '^.* ', '')
+      | zip(sg_bridges | selectattr('comments', 'match', '^' ~ (segment_bridge_comment | regex_escape) ~ ' HP[0-9]{2}\s*$')
+      | map(attribute='iface'))) }}
+    sg_spares: >-
+      {{ sg_bridges | selectattr('comments', 'match', '^' ~ (segment_spare_comment | regex_escape) ~ '\s*$')
+      | map(attribute='iface') | sort | list }}
+    sg_fw_nics: >-
+      {{ dict(pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$')
+      | map(attribute='value') | map('regex_findall', 'bridge=([^,]+)') | map('join')
+      | zip(pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$') | map(attribute='key'))) }}
+  vars:
+    sg_bridges: >-
+      {{ sg_nets | selectattr('type', 'equalto', 'bridge') | selectattr('comments', 'defined') | list }}

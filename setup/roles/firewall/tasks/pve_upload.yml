@@ -1,0 +1,56 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Upload a file to Proxmox's local storage and wait until Proxmox has checked
+# and stored it. Always through curl (key pinned): uri reads the whole file
+# into memory first, too much for an image on a 2 GB main server.
+# In: up_content (iso or import), up_file (its name there is the file's own
+#     name), up_sha512.
+
+- name: "Upload {{ up_file | basename }} to Proxmox (local, {{ up_content }}; may take a few minutes)"
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - -X
+      - POST
+      - -k
+      - --pinnedpubkey
+      - "sha256//{{ fw_pve_pin }}"
+      - -K
+      - "-"
+      - -w
+      - "\n%{http_code}"
+      - -F
+      - "content={{ up_content }}"
+      - -F
+      - checksum-algorithm=sha512
+      - -F
+      - "checksum={{ up_sha512 }}"
+      - -F
+      - "filename=@{{ up_file }}"
+      - "{{ fw_pve_url }}/nodes/{{ fw_pve.PVE_NODE }}/storage/local/upload"
+    stdin: 'header = "Authorization: PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"'
+  register: fw_upload
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: Read the upload's answer
+  ansible.builtin.set_fact:
+    fw_upload_status: "{{ fw_upload.stdout | default('') | regex_search('[0-9]{3}$') | default('0', true) }}"
+    fw_upload_body: "{{ fw_upload.stdout | default('') | regex_replace('\\n?[0-9]{3}$', '') }}"
+
+- name: Stop if the upload failed
+  ansible.builtin.fail:
+    msg: >-
+      The upload of {{ up_file | basename }} failed (HTTP {{ fw_upload_status }}):
+      {{ fw_upload_body | default(fw_upload.stderr | default(''), true) | truncate(400) }}.
+      The Proxmox host needs room in /var/tmp for it (about 2.5 GB for the image).
+  when: fw_upload_status | int < 200 or fw_upload_status | int > 299
+
+- name: Wait for Proxmox to check and store the upload
+  ansible.builtin.include_tasks: pve_wait.yml
+  vars:
+    pve_upid: "{{ (fw_upload_body | from_json).data }}"

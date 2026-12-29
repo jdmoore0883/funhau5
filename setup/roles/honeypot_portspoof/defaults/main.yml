@@ -1,0 +1,38 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The Portspoof module's own settings (inside the guest). Names are neutral:
+# nothing calls itself Portspoof or Funhau5 in there.
+
+# The source: a pinned upstream commit, its archive checked against SHA-256.
+ps_commit: 6618156b2b3db3200b49af023465aeb36098bb64
+ps_source_url: "https://github.com/drk1wi/portspoof/archive/{{ ps_commit }}.tar.gz"
+ps_source_sha256: 8f168f99b90c7271d19ab44374dd9d71184cac90d3f62e867267665472406f7e
+
+# Packages for the build only (removed again at the end), and the ones it
+# keeps.
+ps_build_packages: [g++, make, cmake]
+ps_packages: [nftables, ca-certificates, logrotate, openssh-server]
+ps_remove_packages: [postfix]
+
+# Installed as (neutral names).
+ps_service: netsvc
+ps_user: netsvc
+ps_binary: /usr/local/sbin/netsvcd
+ps_data_dir: /usr/local/share/netsvc
+ps_log_dir: /var/log/netsvc
+ps_log_file: "{{ ps_log_dir }}/connections.log"
+# The log files the main server streams: the same list as the manifest's.
+ps_logs: ["{{ ps_log_file }}"]
+# The one port it listens on; every other TCP port is redirected to it.
+ps_port: 4711
+# How long the log is kept here (weeks); the main server streams it live.
+ps_log_weeks: 8
+# The log stream's account: its home (the core picks the name).
+ps_stream_home: /var/lib/monitor
+# Open files it may hold (one per connection held open).
+ps_nofile: 65536
+
+# Where the build works (deleted at the end).
+ps_build_dir: /root/build

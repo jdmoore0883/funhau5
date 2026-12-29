@@ -1,0 +1,24 @@
+{
+	"funhau5": {
+		"description": "Funhau5 firewall module: firewall, network and DNS settings, and the operator's password hash",
+		"read": {
+			"ubus": {
+				"network.interface": [ "dump" ],
+				"system": [ "board" ],
+				"file": [ "exec" ],
+				"uci": [ "get", "changes", "confirm" ]
+			},
+			"file": {
+				"/sbin/fw4 -q reload-sets": [ "exec" ]
+			},
+			"uci": [ "firewall", "network", "dhcp" ]
+		},
+		"write": {
+			"ubus": {
+				"uci": [ "set", "add", "delete", "order", "apply", "confirm", "rollback", "revert" ],
+				"funhau5": [ "set_operator" ]
+			},
+			"uci": [ "firewall", "network", "dhcp" ]
+		}
+	}
+}

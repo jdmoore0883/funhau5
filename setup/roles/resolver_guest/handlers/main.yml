@@ -1,0 +1,39 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+- name: Restart unbound
+  ansible.builtin.systemd_service:
+    name: unbound
+    state: restarted
+
+- name: Restart dnstap-capture
+  ansible.builtin.systemd_service:
+    name: dnstap-capture
+    state: restarted
+    daemon_reload: true
+
+- name: Restart dnslog
+  ansible.builtin.systemd_service:
+    name: dnslog
+    state: restarted
+    daemon_reload: true
+
+- name: Restart dnsdist
+  ansible.builtin.systemd_service:
+    name: dnsdist
+    state: restarted
+    daemon_reload: true
+
+- name: Restart nftables
+  ansible.builtin.systemd_service:
+    name: nftables
+    state: restarted
+
+# A restart, not a reload: on a reload sshd can fail to bind its address
+# ("Cannot bind any address") and stay down. Open sessions, this one
+# included, survive a restart.
+- name: Restart ssh
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: restarted

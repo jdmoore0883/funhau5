@@ -1,0 +1,76 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Remove one honeypot segment, as root with Stage 1's Proxmox token. Started
+# by segment.yml (the Midway's root runner, action segment_remove) with
+# segment_name (HP01 ... HP99). Refuses while a guest other than the firewall
+# is still on its bridge (delete the honeypot first). The firewall module
+# removes the segment's rules, NAT and interface (remove_segment); the bridge
+# and the firewall's NIC are parked as a spare (_park.yml), not deleted.
+# A segment that isn't there is not an error (nothing to do).
+# Out: <segment_out>/result.json.
+
+- name: Check the segment's name
+  ansible.builtin.assert:
+    that: segment_name | default('') is match('^HP[0-9]{2}$')
+    fail_msg: "segment_name must be HP01 ... HP{{ segment_max }}."
+    quiet: true
+
+- name: Common start
+  ansible.builtin.include_tasks: start.yml
+
+- name: Keep its names and bridge
+  ansible.builtin.set_fact:
+    sg_name: "{{ segment_name }}"
+    sg_id: "{{ segment_name | lower }}"
+    sg_bridge: "{{ sg_segments[segment_name] | default('') }}"
+
+- name: Remove the segment
+  block:
+    - name: Find the guests on its bridge
+      when: sg_bridge != ''
+      block:
+        - name: List the guests
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            sg_fw_task: pve.yml
+            pve_method: GET
+            pve_path: /cluster/resources?type=vm
+
+        - name: Keep the guests other than the firewall
+          ansible.builtin.set_fact:
+            sg_guests: "{{ pve_data | rejectattr('vmid', 'equalto', fw_vmid | int) | list }}"
+            sg_on_bridge: []
+
+        - name: Read each guest's config
+          ansible.builtin.include_tasks: _guest_on_bridge.yml
+          loop: "{{ sg_guests }}"
+          loop_control:
+            loop_var: sg_guest_row
+            label: "{{ sg_guest_row.vmid }}"
+
+        - name: Stop if a guest is still on it
+          ansible.builtin.fail:
+            msg: >-
+              Segment {{ sg_name }} still has {{ sg_on_bridge | join(', ') }} on its bridge {{ sg_bridge }}.
+              Delete the honeypot first.
+          when: sg_on_bridge | length > 0
+
+        - name: Park its bridge and NIC
+          ansible.builtin.include_tasks: _park.yml
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ segment_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': sg_name, 'removed': sg_bridge != '',
+          'bridge': sg_bridge, 'detail': ('parked ' ~ sg_bridge ~ ' as a spare') if sg_bridge != ''
+          else 'no such segment: nothing to do'} | to_json }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ fw_tmp }}"
+        state: absent

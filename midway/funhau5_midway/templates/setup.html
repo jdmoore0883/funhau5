@@ -1,0 +1,83 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{% block title %}Setup{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="section-head">
+    <h1 class="heading">Setup</h1>
+    <span class="muted">
+      {%- if not info %}No setup queue: nothing to set up.
+      {%- elif info.complete %}Everything is set up.
+      {%- elif info.failed %}Stopped: see below.
+      {%- else %}{{ info.done }} of {{ info.total }} done; the rest runs one section at a time, as jobs.
+      {%- endif %}
+    </span>
+    {%- if info and info.failed %}
+    <form method="post" action="{{ url_for('main.setup_retry') }}" class="push-right">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="button" type="submit">Retry</button>
+    </form>
+    {%- endif %}
+  </div>
+  {%- if steps %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>#</th><th>Section</th><th>State</th><th>Failed tries</th><th>Last message</th><th>Updated</th><th>Job</th></tr></thead>
+      <tbody>
+        {%- for step in steps %}
+        {%- set pill = {'waiting': 'queued'}.get(step.state, step.state) %}
+        <tr>
+          <td class="num">{{ step.position }}</td>
+          <td>{{ names.get(step.section, step.section) }}</td>
+          <td><span class="pill pill-{{ pill }}">{{ step.state }}</span></td>
+          <td class="num">{{ step.attempts or '' }}</td>
+          <td>{{ step.message or '' }}</td>
+          <td class="num">{{ step.updated | clock }}</td>
+          <td>{% if step.job_id %}<a href="{{ url_for('main.job_detail', job_id=step.job_id) }}">#{{ step.job_id }}</a>{% endif %}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">
+    A section that fails because the network or a far end didn't answer is tried again by itself
+    (after 1, 2, 5, 10 and 15 minutes); any other failure stops setup until you press Retry.
+    From a shell on the main server: <code>sudo funhau5-setup --status</code>.
+  </p>
+  {%- endif %}
+</section>
+<section class="section">
+  <div class="section-head">
+    <h2 class="heading">Updates</h2>
+    <span class="muted">
+      {%- if update and update.current %}This is {{ update.current[1:] }}{% if update.channel %}, on the {{ update.channel }} channel{% endif %}.{% endif %}
+      {%- if update %} Checked {{ update.checked | clock }}: {{ update.message }}{% else %} Not checked yet.{% endif %}
+    </span>
+    <form method="post" action="{{ url_for('main.update_check') }}" class="push-right">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="button" type="submit"{% if checking %} disabled{% endif %}>{{ 'Checking…' if checking else 'Check now' }}</button>
+    </form>
+  </div>
+  {%- if update and update.newer %}
+  <p>
+    {{ update.latest[1:] }} is available.
+    {%- if update.notes %} <a href="{{ update.notes }}" rel="noopener noreferrer" target="_blank">Release notes</a>.{% endif %}
+  </p>
+  <form method="post" action="{{ url_for('main.update_apply') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <input type="hidden" name="tag" value="{{ update.latest }}">
+    <button class="button" type="submit"{% if busy or updating %} disabled{% endif %}>Update to {{ update.latest[1:] }}</button>
+    {%- if updating %} <span class="muted">Updating…</span>
+    {%- elif busy %} <span class="muted">Once setup has finished.</span>{% endif %}
+  </form>
+  {%- endif %}
+  {%- if update and update.applied %}
+  <p class="muted">Last update: {{ update.applied }}</p>
+  {%- endif %}
+  <p class="muted">
+    An update fetches the release, switches to it and sets up again only the sections its changes touch,
+    shown above as they run. Checked once a day.
+  </p>
+</section>
+{% endblock %}

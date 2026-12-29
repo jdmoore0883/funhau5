@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5 (Rollout): the back gate's self-undo and the console's login screen.
+[Unit]
+Description=Funhau5: open the back gate again after an unconfirmed close, keep the login screen up to date
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/funhau5-backgate --watch
+# Every 15 seconds: keep systemd's own start and stop lines out of the
+# journal; the script's messages (the self-undo) are logged at notice.
+SyslogLevel=notice
+LogLevelMax=notice
+# The self-undo may start a DHCP client (ifreload): it outlives the run.
+KillMode=process

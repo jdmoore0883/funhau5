@@ -1,0 +1,13 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- One list's state (l); asks again by itself while it is busy. #}
+{%- set failed = l.enabled and not busy and (l.error or l.push_error) -%}
+<span class="sub{{ ' check-failed' if failed }}"
+  {%- if busy %} hx-get="{{ url_for('main.list_status', list_id=l.id) }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  {%- if not l.enabled %}off
+  {%- elif busy %}updating…
+  {%- else %}
+    {%- if l.updated is not none %}{{ '{:,}'.format(l.entries or 0) }} {{ 'address' if l.kind == 'doh' else 'name' }}{{ ('es' if l.kind == 'doh' else 's') if l.entries != 1 }}, updated {{ l.updated | ago }}{% else %}no copy yet{% endif %}
+    {%- if l.error %}; last try {{ l.checked | ago }} failed: {{ l.error }}{% endif %}
+    {%- if l.push_error %}; the firewall didn't get it: {{ l.push_error }}{% elif l.pushed is not none %}; on the firewall{% endif %}
+  {%- endif %}</span>

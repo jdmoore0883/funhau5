@@ -1,0 +1,71 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A router's WAN MAC (T-076): the MAC now and a form to change it (a job;
+    the guest reboots with it). On the gatekeeper's page, WAN 1's last change
+    too: kept, undone, or waiting for Keep (the banner counts down).
+    mac_form, mac_errors: the form to show again. #}
+{%- set title = 'WAN ' ~ mac_wan[-1] %}
+{%- set again = mac_form or {} %}
+{%- set choice = again.choice or 'random' %}
+<section class="section" id="wan-mac">
+  <h2 class="subheading">{{ title }} MAC address</h2>
+  {%- if mac_job %}
+  <p class="sub"><a href="{{ url_for('main.job_detail', job_id=mac_job.id) }}">A MAC change is {{ 'running' if mac_job.state == 'running' else 'waiting' }}</a>: the guest reboots during it.</p>
+  {%- endif %}
+  {%- set c = mac_change %}
+  {%- if c %}
+  <div class="panel" aria-live="polite">
+    {%- if c.state == 'changing' %}
+    <p><strong>Changing to {{ c.new }}</strong> (from {{ c.old }}).</p>
+    {%- elif c.state == 'waiting' %}
+    <p><strong>Changed to {{ c.new }}, not kept yet.</strong> It goes back to {{ c.old }} at {{ c.deadline | clock }} unless you press Keep in the banner above.</p>
+    {%- elif c.state == 'kept' %}
+    <p><strong>Kept: {{ c.new }}.</strong>{% if c.note %} {{ c.note }}{% endif %}</p>
+    {%- elif c.state == 'undoing' %}
+    <p><strong>Not kept in time:</strong> putting {{ c.old }} back.</p>
+    {%- elif c.state == 'undone' %}
+    <p><strong>Not kept in time:</strong> {{ c.old }} is back.</p>
+    {%- elif c.state == 'failed' %}
+    <p class="alert"><strong>The change to {{ c.new }} failed:</strong> {{ c.message }}</p>
+    {%- elif c.state == 'undo_failed' %}
+    <p class="alert"><strong>{{ c.old }} couldn't be put back:</strong> {{ c.message }} Check the gatekeeper's WAN 1 card in Proxmox.</p>
+    {%- endif %}
+    {%- if c.job %}
+    <p class="sub"><a href="{{ url_for('main.job_detail', job_id=c.job) }}">Its job</a></p>
+    {%- endif %}
+  </div>
+  {%- endif %}
+  <form class="panel form" method="post" action="{{ url_for('main.wan_mac_change', wan=mac_wan) }}#wan-mac">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <div>
+      <div class="tile-label">{{ title }} · MAC now</div>
+      <div class="tile-value num">{{ mac_now or '–' }}</div>
+      <div class="sub">{% if mac_default and mac_default != mac_now %}Default: {{ mac_default }}{% elif mac_now %}The default, picked by the setup{% else %}Can't be read just now{% endif %}</div>
+    </div>
+    {%- for e in mac_errors %}
+    <p class="alert" role="alert">{{ e }}</p>
+    {%- endfor %}
+    <fieldset class="choice">
+      <legend class="sub">New MAC:</legend>
+      <label><input type="radio" name="choice" value="random" required{{ ' checked' if choice == 'random' }}> A random one ({{ mac_prefix }}:…)</label>
+      {%- if mac_default and mac_default != mac_now %}
+      <label><input type="radio" name="choice" value="default" required{{ ' checked' if choice == 'default' }}> Back to the default ({{ mac_default }})</label>
+      {%- endif %}
+      <label><input type="radio" name="choice" value="set" required{{ ' checked' if choice == 'set' }}> This one, as below</label>
+    </fieldset>
+    <label for="{{ mac_wan }}-mac">MAC address</label>
+    <input id="{{ mac_wan }}-mac" name="mac" value="{{ again.mac or '' }}" placeholder="5A:FE:C0:DE:12:34" maxlength="17" autocomplete="off">
+    <p class="sub">Unicast only (the first pair's last bit 0), never all zeros; locally administered or not.</p>
+    <p class="sub">The {{ 'gatekeeper' if mac_wan == 'wan1' else 'firewall' }} reboots with the new MAC. Your router sees a new device: if it reserves an address for this WAN, change the reservation to the new MAC, or {{ title }}'s address may change.</p>
+    {%- if mac_wan == 'wan1' %}
+    <p class="sub">This page and remote desktop are cut off while the gatekeeper reboots. Then open the Midway through WAN 1, at its new address if it changed, and press <strong>Keep</strong> within {{ confirm_minutes }} minutes: otherwise the old MAC goes back by itself, and the gatekeeper reboots again.</p>
+    {%- else %}
+    <p class="sub">The exposed honeypots are cut off while the firewall reboots; their open connections end.</p>
+    {%- endif %}
+    <label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand the {{ 'gatekeeper' if mac_wan == 'wan1' else 'firewall' }} reboots, and my router's reservation must follow</label>
+    <button class="button" type="submit"{{ ' disabled' if mac_busy }}>Change {{ title }}'s MAC</button>
+    {%- if mac_busy %}
+    <p class="sub">{{ mac_busy }}</p>
+    {%- endif %}
+  </form>
+</section>

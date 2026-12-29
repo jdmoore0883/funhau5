@@ -1,0 +1,79 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Wait until the firewall answers (wait_api.yml), then eject and delete the
+# first-boot files from Proxmox (they hold secrets). Sets fw_check_input, the
+# input for wait_ready and status (WAN 2 is added to it by wan2.yml).
+
+- name: The input for wait_ready and status
+  ansible.builtin.set_fact:
+    fw_check_input:
+      firewall:
+        name: "{{ firewall_name }}"
+      segments:
+        - name: transit
+          role: uplink
+          nic: "{{ fw_manifest.vm.nics.index('uplink') }}"
+      api:
+        user: "{{ firewall_module_user }}"
+        key_file: "{{ firewall_api_file }}"
+        certificate_file: "{{ firewall_cert_file }}"
+    fw_wait_dir: "{{ fw_tmp }}/wait_ready-in"
+
+- name: Add the input folder for wait_ready (root only)
+  ansible.builtin.file:
+    path: "{{ fw_wait_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the input for wait_ready
+  ansible.builtin.copy:
+    dest: "{{ fw_wait_dir }}/input.yml"
+    content: "{{ {'funhau5_input': fw_check_input} | to_nice_yaml(indent=2) }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Wait for the firewall to answer
+  ansible.builtin.include_tasks: wait_api.yml
+
+- name: "The firewall answers"
+  ansible.builtin.debug:
+    msg: "The firewall answers: {{ fw_ready.detail | default('ready') }}"
+  changed_when: fw_created_vmid | default('') != ''
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Eject the first-boot files
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+    pve_form: "{{ {fw_drive.key: 'none,media=cdrom'} }}"
+  loop: "{{ pve_data | dict2items | selectattr('key', 'match', '^(ide|sata)[0-9]+$')
+    | selectattr('value', 'search', 'local:iso/funhau5-' ~ firewall_name ~ '-') | list }}"
+  loop_control:
+    loop_var: fw_drive
+    label: "{{ fw_drive.key }}"
+
+- name: List local:iso/ on Proxmox
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content?content=iso"
+
+- name: Delete the first-boot files from Proxmox (they hold secrets)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: DELETE
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content/{{ fw_vol | urlencode }}"
+  loop: "{{ pve_data | map(attribute='volid') | select('match', 'local:iso/funhau5-' ~ firewall_name ~ '-') | list }}"
+  loop_control:
+    loop_var: fw_vol

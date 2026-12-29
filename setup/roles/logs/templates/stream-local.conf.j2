@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the firewall log's stream (written by Stage 2). It follows the
+# syslog listener's file on this server, through the same forced command a
+# guest runs, without SSH.
+[Service]
+Environment=FUNHAU5_LOCAL={{ logs_syslog_command }}
+Environment=FUNHAU5_INDEX=0 FUNHAU5_DIR={{ hp_logs_path }}
+ReadWritePaths={{ hp_logs_path }}/raw/0 {{ hp_logs_path }}/stream

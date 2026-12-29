@@ -1,0 +1,61 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Manifest of the OpenWrt firewall module: the gatekeeper, the management
+# router beside the honeypot firewall (module-contract.md). What the core
+# needs to know without knowing OpenWrt.
+
+name: firewall_openwrt
+title: OpenWrt 25.12
+version: 0.1.0
+
+# How the core reaches it: never directly. Only this module talks to the
+# router, through rpcd (ubus JSON-RPC) over HTTPS on the management segment's
+# address, port 443. Every change is applied with rollback and confirmed only
+# once the module reaches the router again.
+reached_by: OpenWrt rpcd (ubus JSON-RPC) over HTTPS on the management segment
+entry_points: [build, wait_ready, status, set_uplink, apply_policy, update_lists, expose, unexpose, set_dns, set_login]
+
+# What this firewall can't do, so the core plans around it. Every change is
+# applied with rollback (OpenWrt undoes it unless the module confirms it).
+capabilities:
+  nic_hotadd: false
+  savepoints: false
+  rollback: true
+
+# Debian packages this module needs on the main server (the core installs them).
+packages: [python3]
+
+# The guest: an unprivileged LXC (Proxmox ostype unmanaged: Proxmox leaves its
+# network settings alone). NICs in the order the container gets them (net0,
+# net1, ...), each named ethN inside. Segment roles: uplink (WAN 1),
+# management (LAN 1), transit (the link to the honeypot firewall).
+guest:
+  type: lxc
+  ostype: unmanaged
+  unprivileged: true
+  # Container features the core turns on. nesting: OpenWrt runs dnsmasq and
+  # ntpd in its own sandbox (ujail), whose mounts Proxmox's default AppArmor
+  # profile for containers refuses.
+  features: [nesting]
+  cores: 1
+  memory: 128
+  swap: 64
+  disk_gb: 1
+  nics: [uplink, management, transit]
+
+# The image the core downloads and checks: OpenWrt's own rootfs tarball, used
+# as the container's template (per architecture; amd64 only for now, arm64
+# would be the armsr/armv8 target's).
+image:
+  amd64:
+    url: https://downloads.openwrt.org/releases/25.12.7/targets/x86/64/openwrt-25.12.7-x86-64-rootfs.tar.gz
+    sha256: abfb7f4c6d9bd0be7da610ae4eff3918a64c8c4373e9128d653adc27535e8651
+    file: openwrt-25.12.7-x86-64-rootfs.tar.gz
+
+# How long the core keeps calling wait_ready, and how often (seconds).
+# First boot takes about 30 seconds.
+ready:
+  timeout: 300
+  interval: 5

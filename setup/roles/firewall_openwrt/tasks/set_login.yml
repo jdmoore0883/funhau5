@@ -1,0 +1,23 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_login (T-034): the operator's login (LuCI) takes the main
+# server's password, as its hash, through the module's own rpcd plugin
+# (funhau5.set_operator, put in by build): rpcd checks the stored hash at
+# every login, so it takes effect at once. A gatekeeper built before the
+# plugin existed lacks it: rebuild it.
+# Results: changed, detail; no requests. Running it again changes nothing.
+# The work is done by files/openwrt-uci.py (its docstring says how); this
+# writes its answer as the results file (module-contract.md).
+
+- name: "Run set_login"
+  ansible.builtin.include_tasks: _run.yml
+  vars:
+    ow_entry: set_login
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ ow_out }}/results.yml"
+    mode: "0600"
+    content: "{{ ow_result | to_nice_yaml(indent=2) }}"

@@ -1,0 +1,161 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Connect to the Proxmox API with Stage 1's token: check the host's
+# certificate against the fingerprint Stage 1 recorded, keep it as the only
+# trusted certificate (fw_pve_ca) and its key's pin (fw_pve_pin), then pick how
+# to call the API (fw_pve_via): uri if it accepts that certificate, else curl
+# with the key pinned.
+
+- name: Look for Stage 1's Proxmox token
+  ansible.builtin.stat:
+    path: "{{ firewall_pve_file }}"
+  register: fw_pve_file_stat
+
+- name: Stop if there is no Proxmox token
+  ansible.builtin.fail:
+    msg: >-
+      No Proxmox API access ({{ firewall_pve_file }} is missing). Stage 1 writes it;
+      was this VM built by an older Stage 1? Reset it with the current Stage 1.
+  when: not fw_pve_file_stat.stat.exists
+
+- name: Read the Proxmox token
+  ansible.builtin.slurp:
+    src: "{{ firewall_pve_file }}"
+  register: fw_pve_raw
+  no_log: true
+
+- name: Keep the token's values
+  ansible.builtin.set_fact:
+    fw_pve: >-
+      {{ dict((fw_pve_raw.content | b64decode).splitlines()
+      | select('match', '^[A-Z_][A-Z0-9_]*=')
+      | map('regex_findall', '^([A-Z_][A-Z0-9_]*)=(.*)$') | map('first')) }}
+  no_log: true
+
+- name: Check the token file
+  ansible.builtin.assert:
+    that: "fw_pve[item] | default('') | length > 0"
+    fail_msg: "{{ firewall_pve_file }} is incomplete ({{ item }} is missing)."
+    quiet: true
+  loop: [PVE_HOST, PVE_PORT, PVE_NODE, PVE_FINGERPRINT, PVE_TOKEN_ID, PVE_TOKEN_SECRET]
+
+- name: Keep the API's address
+  ansible.builtin.set_fact:
+    fw_pve_url: "https://{{ fw_pve.PVE_HOST }}:{{ fw_pve.PVE_PORT }}/api2/json"
+    fw_pve_ca: "{{ fw_tmp }}/proxmox.pem"
+
+- name: Get the Proxmox host's certificate
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      openssl s_client -connect "$PVE_ADDR" </dev/null 2>/dev/null | openssl x509
+    executable: /bin/bash
+  environment:
+    PVE_ADDR: "{{ fw_pve.PVE_HOST }}:{{ fw_pve.PVE_PORT }}"
+  register: fw_pve_cert
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Stop if the Proxmox API can't be reached
+  ansible.builtin.fail:
+    msg: "Can't reach the Proxmox API at {{ fw_pve.PVE_HOST }}:{{ fw_pve.PVE_PORT }}."
+  when: fw_pve_cert.rc != 0 or 'BEGIN CERTIFICATE' not in fw_pve_cert.stdout
+
+- name: Read the certificate's fingerprint
+  ansible.builtin.command:
+    argv: [openssl, x509, -noout, -fingerprint, -sha256]
+    stdin: "{{ fw_pve_cert.stdout }}"
+  register: fw_pve_fp
+  changed_when: false
+  check_mode: false
+
+- name: Stop if it isn't the certificate Stage 1 recorded
+  ansible.builtin.fail:
+    msg: >-
+      The Proxmox host at {{ fw_pve.PVE_HOST }} presents a different certificate than Stage 1
+      recorded. Stopping. (Found {{ fw_pve_fp.stdout | regex_replace('^.*=', '') }})
+  when: (fw_pve_fp.stdout | regex_replace('^.*=', '') | upper) != (fw_pve.PVE_FINGERPRINT | upper)
+
+- name: Pin the certificate's key (for curl)
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      openssl x509 -noout -pubkey | openssl pkey -pubin -outform der |
+        openssl dgst -sha256 -binary | base64
+    executable: /bin/bash
+    stdin: "{{ fw_pve_cert.stdout }}"
+  register: fw_pve_pin_out
+  changed_when: false
+  check_mode: false
+
+- name: Keep the certificate as the only one trusted for Proxmox
+  ansible.builtin.copy:
+    content: "{{ fw_pve_cert.stdout }}\n"
+    dest: "{{ fw_pve_ca }}"
+    owner: root
+    group: root
+    mode: "0600"
+  check_mode: false
+
+- name: Keep the pin
+  ansible.builtin.set_fact:
+    fw_pve_pin: "{{ fw_pve_pin_out.stdout | trim }}"
+
+- name: Try the API through uri
+  ansible.builtin.uri:
+    url: "{{ fw_pve_url }}/version"
+    headers:
+      Authorization: "PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"
+    ca_path: "{{ fw_pve_ca }}"
+    validate_certs: true
+    timeout: 30
+  register: fw_pve_probe
+  failed_when: false
+  no_log: true
+  check_mode: false
+
+- name: Use uri for Proxmox
+  ansible.builtin.set_fact:
+    fw_pve_via: uri
+  when: fw_pve_probe.status | default(-1) == 200
+
+- name: Otherwise use curl with the key pinned
+  when: fw_pve_probe.status | default(-1) != 200
+  block:
+    - name: Try the API through curl
+      ansible.builtin.command:
+        argv: [curl, -sS, -o, /dev/null, -w, "%{http_code}", --connect-timeout, "10", -k,
+               --pinnedpubkey, "sha256//{{ fw_pve_pin }}", -K, "-", "{{ fw_pve_url }}/version"]
+        stdin: 'header = "Authorization: PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"'
+      register: fw_pve_probe_curl
+      changed_when: false
+      failed_when: false
+      no_log: true
+      check_mode: false
+
+    - name: Stop if Proxmox refused the token
+      ansible.builtin.fail:
+        msg: "The Proxmox API refused the token {{ fw_pve.PVE_TOKEN_ID }} (HTTP {{ fw_pve_probe_curl.stdout }})."
+      when: fw_pve_probe_curl.stdout in ['401', '403'] or fw_pve_probe.status | default(-1) in [401, 403]
+
+    - name: Stop if neither way works
+      ansible.builtin.fail:
+        msg: >-
+          Can't use the Proxmox API at {{ fw_pve.PVE_HOST }}:{{ fw_pve.PVE_PORT }}
+          (uri: {{ fw_pve_probe.msg | default('no answer') }}; curl: HTTP {{ fw_pve_probe_curl.stdout | default('none') }}
+          {{ fw_pve_probe_curl.stderr | default('') }}).
+      when: fw_pve_probe_curl.stdout != '200'
+
+    - name: Use curl for Proxmox
+      ansible.builtin.set_fact:
+        fw_pve_via: curl
+
+    - name: "Note: Proxmox calls go through curl"
+      ansible.builtin.debug:
+        msg: >-
+          uri didn't accept Proxmox's certificate ({{ fw_pve_probe.msg | default('no answer') }});
+          Proxmox calls go through curl with the certificate's key pinned instead.
+      changed_when: true

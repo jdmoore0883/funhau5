@@ -1,0 +1,75 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Starts or stops a honeypot's log streams: one funhau5-logstream instance
+# per log file (<segment>-<index>). Started on enable, stopped on disable
+# and delete; never enabled at boot (the start-up pass enables honeypots,
+# and with them their streams).
+# In: hp_streams (start or stop), hp_logs_segment; to start also
+# hp_logs_path, hp_addr, hp_manifest.
+
+- name: List the segment's stream instances
+  ansible.builtin.find:
+    paths: /etc/systemd/system
+    patterns: "{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-*.service.d"
+    file_type: directory
+  register: hp_streams_old
+
+- name: Stop them
+  ansible.builtin.systemd_service:
+    name: "{{ item.path | basename | regex_replace('\\.d$', '') }}"
+    state: stopped
+  loop: "{{ hp_streams_old.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  failed_when: false
+
+- name: Remove their settings
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ hp_streams_old.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Start them
+  when: hp_streams == 'start'
+  block:
+    - name: Stop if there is no log folder
+      ansible.builtin.fail:
+        msg: >-
+          No log folder for {{ hp_logs_segment }} on the log disk (made before log retrieval?).
+          Delete the honeypot and create it again.
+      when: hp_logs_path | length == 0
+
+    - name: Add each instance's settings folder
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ range(hp_manifest.logs | default([]) | length) | list }}"
+
+    # The keys stay root-only on disk: systemd hands them to the instance
+    # as credentials, readable by it alone.
+    - name: Write each instance's settings
+      ansible.builtin.template:
+        src: stream-instance.conf.j2
+        dest: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service.d/instance.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ range(hp_manifest.logs | default([]) | length) | list }}"
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Start the streams
+  ansible.builtin.systemd_service:
+    name: "{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service"
+    state: started
+  loop: "{{ range(hp_manifest.logs | default([]) | length) | list }}"
+  when: hp_streams == 'start'

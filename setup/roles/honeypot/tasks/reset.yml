@@ -1,0 +1,240 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Reset one honeypot to its clean backup (T-059), as root with Stage 1's
+# Proxmox token. Started by honeypot.yml (the Midway's root runner, action
+# honeypot_reset) with honeypot_segment (HP01 ... HP99) and
+# honeypot_reset_after (enable or stop: how the Midway had it):
+#   1. finds its newest clean backup (stops here if there is none);
+#   2. disables it (disable.yml: forwards taken back, a pause for the log
+#      streams to catch up, streams stopped, guest shut down);
+#   3. restores the backup over the same guest ID, on the storage its disk
+#      is on now: whatever is in the guest is wiped;
+#   4. puts back what changed since the backup: its tags (internet as it is
+#      now; never "exposed") and its network interface (the cap);
+#   5. clears its log streams' position (the restored log files are new:
+#      they are read from the start) and adds the reset to resets.json in its
+#      log folder; the logs on the main server are kept;
+#   6. enables it again (enable.yml) if honeypot_reset_after is enable.
+# If the restore fails, the honeypot stays closed and stopped: delete it and
+# install it again. Out: <honeypot_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+      - honeypot_reset_after | default('') in ['enable', 'stop']
+    fail_msg: honeypot_segment must be HP01 ... HP99; honeypot_reset_after enable or stop.
+    quiet: true
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_reset_tmp_dir
+
+- name: Reset the honeypot
+  block:
+    - name: Nothing done yet
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_reset_tmp_dir.path }}"
+        hp_vmid: ""
+        hp_disabling: false
+        hp_restoring: false
+        hp_restored: false
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypot on this segment
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: Stop if there is none
+      ansible.builtin.fail:
+        msg: "There is no honeypot on {{ honeypot_segment }}."
+      when: hp_on_segment | length == 0
+
+    - name: Its clean backups
+      ansible.builtin.include_tasks: _backup_find.yml
+
+    - name: Stop if it has none
+      ansible.builtin.fail:
+        msg: >-
+          {{ hp_name }} ({{ hp_vmid }}) has no clean backup on {{ honeypot_backup_storage }} (made
+          before backups, or deleted in Proxmox), so it can't be reset. Delete it and install it again.
+      when: hp_backups | length == 0
+
+    - name: Keep the newest
+      ansible.builtin.set_fact:
+        hp_backup: "{{ hp_backups | last }}"
+
+    - name: Remember that this run disables it
+      ansible.builtin.set_fact:
+        hp_disabling: true
+
+    - name: Disable it first
+      ansible.builtin.include_tasks: disable.yml
+      vars:
+        disable_settle: "{{ honeypot_reset_settle }}"
+        disable_result: false
+
+    # disable.yml used (and deleted) a folder of its own, with the Proxmox
+    # certificate in it: back to ours, and fetch the certificate again.
+    - name: Back to this run's temporary folder
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_reset_tmp_dir.path }}"
+
+    - name: Proxmox again (certificate in this run's folder)
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypot as it is now (stopped, its tags without exposed)
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: Stop if it isn't stopped
+      ansible.builtin.fail:
+        msg: "{{ hp_name }} ({{ hp_vmid }}) is {{ hp_status }}, not stopped, after disabling it."
+      when: hp_on_segment | length != 1 or hp_status != 'stopped'
+
+    - name: "Read guest {{ hp_vmid }}'s settings"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: GET
+        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+
+    - name: Keep what the backup must not undo
+      ansible.builtin.set_fact:
+        hp_net0: "{{ pve_data.net0 }}"
+        hp_disk_storage: "{{ pve_data.rootfs.split(':')[0] }}"
+
+    - name: Remember that this run restores it
+      ansible.builtin.set_fact:
+        hp_restoring: true
+
+    - name: "Restore guest {{ hp_vmid }} from {{ hp_backup.volid }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ hp_node }}/lxc"
+        pve_form:
+          vmid: "{{ hp_vmid }}"
+          ostemplate: "{{ hp_backup.volid }}"
+          restore: 1
+          force: 1
+          unprivileged: 1
+          storage: "{{ hp_disk_storage }}"
+
+    - name: Remember that it is restored
+      ansible.builtin.set_fact:
+        hp_restored: true
+
+    # The backup brings back its settings as they were at create.
+    - name: "Put back guest {{ hp_vmid }}'s tags and interface"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_form:
+          tags: "{{ hp_tags | reject('equalto', honeypot_exposed_tag) | join(';') }}"
+          net0: "{{ hp_net0 }}"
+
+    - name: "Restored"
+      ansible.builtin.debug:
+        msg: "{{ hp_name }} restored from its clean backup ({{ hp_backup.volid }})."
+      changed_when: true
+
+    - name: Its log folder
+      ansible.builtin.include_tasks: _logs_find.yml
+      vars:
+        hp_logs_segment: "{{ hp_seg_id }}"
+
+    - name: Its log folder's stream positions and resets
+      when: hp_logs_path | length > 0
+      block:
+        - name: List its streams' positions
+          ansible.builtin.find:
+            paths: "{{ hp_logs_path }}/stream"
+            patterns: "*.json"
+          register: hp_stream_states
+
+        - name: Read them
+          ansible.builtin.slurp:
+            src: "{{ item.path }}"
+          loop: "{{ hp_stream_states.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+          register: hp_stream_raw
+
+        # The guest's log files are the backup's now: read from the start
+        # (the guest starts from 0 for an inode it doesn't have).
+        - name: Read each log file from the start next time
+          ansible.builtin.copy:
+            dest: "{{ item.item.path }}"
+            owner: "{{ item.item.pw_name }}"
+            group: "{{ item.item.gr_name }}"
+            mode: "{{ item.item.mode }}"
+            content: "{{ (item.content | b64decode | from_json) | combine({'ino': 0, 'offset': 0}) | to_json }}\n"
+          loop: "{{ hp_stream_raw.results }}"
+          loop_control:
+            label: "{{ item.item.path | basename }}"
+
+        - name: Read the resets so far
+          ansible.builtin.slurp:
+            src: "{{ hp_logs_path }}/resets.json"
+          register: hp_resets_raw
+          failed_when: false
+
+        - name: Add this one (the Midway marks them on its activity chart)
+          ansible.builtin.copy:
+            dest: "{{ hp_logs_path }}/resets.json"
+            owner: root
+            group: root
+            mode: "0644"
+            content: "{{ (hp_resets_old + [hp_reset_at | int])[-(honeypot_resets_kept | int):] | to_json }}\n"
+          vars:
+            hp_resets_old: >-
+              {{ ((hp_resets_raw.content | b64decode | from_json) if hp_resets_raw.content is defined else [])
+              | select('integer') | list }}
+            hp_reset_at: "{{ now(utc=true).timestamp() | int }}"
+
+    - name: Enable it again
+      ansible.builtin.include_tasks: enable.yml
+      when: honeypot_reset_after == 'enable'
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': honeypot_segment, 'vmid': hp_vmid | int, 'name': hp_name, 'module': hp_module,
+          'backup': hp_backup.volid, 'streams': hp_stream_states.files | default([]) | length,
+          'state': 'exposed' if honeypot_reset_after == 'enable' else 'stopped'} | to_json }}
+
+  rescue:
+    - name: Keep why
+      ansible.builtin.set_fact:
+        hp_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          {% if hp_restored | default(false) | bool %}The honeypot on {{ honeypot_segment }} was reset
+          to its clean backup, but enabling it again failed: {{ hp_error }} Enable it from the Midway.
+          {%- elif hp_restoring | default(false) | bool %}Restoring the honeypot on {{ honeypot_segment }}
+          from its clean backup failed: {{ hp_error }} It is closed and stopped. Delete it and install it again.
+          {%- elif hp_disabling | default(false) | bool %}The honeypot on {{ honeypot_segment }} wasn't
+          reset: {{ hp_error }} Nothing was restored; it may be disabled now.
+          {%- else %}The honeypot on {{ honeypot_segment }} wasn't reset: {{ hp_error }} Nothing was changed.{% endif %}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_reset_tmp_dir.path }}"
+        state: absent

@@ -1,0 +1,207 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Create the next honeypot segment (no guest yet), as root with Stage 1's
+# Proxmox token. Started by segment.yml (the Midway's root runner, action
+# segment_create):
+#   1. picks the next free name (HP01 ... HP99) and its /30, or the one in
+#      segment_want if it is given and free (a rebuild keeps its segment);
+#   2. takes a spare bridge with its firewall NIC if there is one (no
+#      firewall restart needed), else adds a bridge (next free vmbrN, no host
+#      address) and the firewall's NIC on it (next free netN, a router
+#      vendor's MAC);
+#   3. has the firewall module set up the segment with its rules (add_segment;
+#      a new NIC means a firewall restart, which the module asks for).
+# Its rules (rules.yml) let nothing out but plain DNS, to the resolver.
+# Outbound through WAN 2 (the build, internet access) comes with the honeypot.
+# If it fails, what it took is parked as a spare again (_park.yml).
+# Out: <segment_out>/result.json.
+
+- name: Common start
+  ansible.builtin.include_tasks: start.yml
+
+- name: Check the segment asked for
+  ansible.builtin.assert:
+    that:
+      - segment_want | default('') is match('^(HP(0[1-9]|[1-9][0-9]))?$')
+      - segment_want | default('') not in sg_segments
+    fail_msg: >-
+      {{ 'Segment ' ~ segment_want ~ ' is in use already.' if segment_want | default('') in sg_segments
+      else 'segment_want must be empty or HP01 ... HP99.' }}
+    quiet: true
+
+- name: Pick the segment's name
+  ansible.builtin.set_fact:
+    sg_number: >-
+      {%- set ns = namespace(n=0) -%}
+      {%- if segment_want | default('') | length > 0 -%}
+      {%- set ns.n = segment_want[2:] | int -%}
+      {%- endif -%}
+      {%- for i in range(1, segment_max + 1) if ns.n == 0 and ('HP%02d' | format(i)) not in sg_segments -%}
+      {%- set ns.n = i -%}
+      {%- endfor -%}
+      {{ ns.n }}
+
+- name: Stop if every name is taken
+  ansible.builtin.fail:
+    msg: "Every honeypot segment name (HP01 ... HP{{ segment_max }}) is taken."
+  when: sg_number | int == 0 or sg_number | int > segment_max | int
+
+- name: Work out its names and addresses
+  ansible.builtin.set_fact:
+    sg_name: "{{ 'HP%02d' | format(sg_number | int) }}"
+    sg_id: "{{ 'hp%02d' | format(sg_number | int) }}"
+    sg_net: "{{ sg_base3 }}.{{ sg_offset | int // 256 }}.{{ sg_offset | int % 256 }}"
+    sg_fw: "{{ sg_base3 }}.{{ sg_offset | int // 256 }}.{{ sg_offset | int % 256 + 1 }}"
+    sg_guest: "{{ sg_base3 }}.{{ sg_offset | int // 256 }}.{{ sg_offset | int % 256 + 2 }}"
+  vars:
+    sg_base3: "{{ (segment_zone_base.split('.'))[:2] | join('.') }}"
+    sg_offset: "{{ (sg_number | int - 1) * 4 }}"
+
+- name: Make the segment
+  block:
+    - name: Pick its bridge (a spare first)
+      ansible.builtin.set_fact:
+        sg_bridge: "{{ sg_spares | first | default('') }}"
+        sg_reused: "{{ sg_spares | length > 0 }}"
+
+    - name: Take the spare bridge
+      when: sg_reused | bool
+      block:
+        - name: "Name the spare {{ sg_bridge }} {{ sg_name }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            sg_fw_task: pve.yml
+            pve_method: PUT
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network/{{ sg_bridge }}"
+            pve_form:
+              type: bridge
+              autostart: 1
+              comments: "{{ segment_bridge_comment }} {{ sg_name }}"
+
+        - name: Remember that this run took it
+          ansible.builtin.set_fact:
+            sg_took_bridge: true
+
+    - name: Add a bridge
+      when: not sg_reused | bool
+      block:
+        - name: Pick the next free bridge name
+          ansible.builtin.set_fact:
+            sg_bridge: >-
+              {{ range(1, 1000) | map('string') | map('regex_replace', '^', 'vmbr')
+              | reject('in', sg_nets | map(attribute='iface') | list) | first }}
+
+        - name: Add the bridge on the host
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            sg_fw_task: pve.yml
+            pve_method: POST
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+            pve_form:
+              iface: "{{ sg_bridge }}"
+              type: bridge
+              autostart: 1
+              comments: "{{ segment_bridge_comment }} {{ sg_name }}"
+
+        - name: Remember that this run added it
+          ansible.builtin.set_fact:
+            sg_took_bridge: true
+
+        - name: "Added the bridge"
+          ansible.builtin.debug:
+            msg: "Added {{ sg_bridge }} for segment {{ sg_name }} on the host (no host address)."
+          changed_when: true
+
+    - name: Apply the host's network settings
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+    - name: Read the host's network settings again
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: pve.yml
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+    - name: Stop if the bridge isn't up
+      ansible.builtin.fail:
+        msg: >-
+          The bridge {{ sg_bridge }} isn't up on the host after applying its network settings.
+          Check the host's network settings (Proxmox: the node's System, Network).
+      when: >-
+        (pve_data | selectattr('iface', 'equalto', sg_bridge) | map(attribute='active') | first | default(0) | int) != 1
+
+    - name: The firewall's NIC on it
+      ansible.builtin.include_tasks: nic.yml
+
+    - name: The segment
+      ansible.builtin.set_fact:
+        sg_segment:
+          name: "{{ sg_id }}"
+          role: honeypot
+          nic: "{{ sg_nic | int }}"
+          mac: "{{ sg_mac }}"
+          address: "{{ sg_fw }}"
+          prefix: "{{ segment_prefix }}"
+
+    - name: Its rules
+      ansible.builtin.include_tasks: rules.yml
+
+    - name: "Ask the module to set up segment {{ sg_name }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: module_call_requests.yml
+        mc_entry: add_segment
+        mc_input: >-
+          {{ fw_check_input | combine({
+          'segments': fw_check_input.segments | rejectattr('name', 'equalto', sg_id) | list
+            + [{'name': sg_id, 'role': 'honeypot', 'nic': sg_nic | int}],
+          'lists': sg_lists,
+          'segment': sg_segment,
+          'rules': {sg_id: sg_rules}}) }}
+
+    - name: "Segment {{ sg_name }}"
+      ansible.builtin.debug:
+        msg: "Segment {{ sg_name }}: {{ fw_results.detail | default('set up') }}"
+      changed_when: true
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ segment_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': sg_name, 'bridge': sg_bridge, 'firewall_nic': 'net' ~ sg_nic, 'mac': sg_mac,
+          'network': sg_net ~ '/' ~ segment_prefix | string, 'gateway': sg_fw, 'guest': sg_guest,
+          'reused_spare': sg_reused | bool, 'detail': fw_results.detail | default('')} | to_json }}
+
+  rescue:
+    - name: Keep why
+      ansible.builtin.set_fact:
+        sg_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+
+    - name: Park what this run took as a spare again
+      when: sg_took_bridge | default(false) | bool
+      block:
+        - name: Park it
+          ansible.builtin.include_tasks: _park.yml
+      rescue:
+        - name: Couldn't park it
+          ansible.builtin.set_fact:
+            sg_error: >-
+              {{ sg_error }} Parking {{ sg_bridge }} as a spare failed too
+              ({{ ansible_failed_result.msg | default('a step failed') }}); check it in Proxmox.
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: "Segment {{ sg_name }} wasn't created: {{ sg_error }}"
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ fw_tmp }}"
+        state: absent

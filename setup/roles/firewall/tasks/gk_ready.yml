@@ -1,0 +1,35 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Wait until the gatekeeper answers its module (wait_api.yml).
+
+- name: Add the input folder for the gatekeeper's wait_ready (root only)
+  ansible.builtin.file:
+    path: "{{ fw_tmp }}/gk-wait_ready-in"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the input for wait_ready
+  ansible.builtin.copy:
+    dest: "{{ fw_tmp }}/gk-wait_ready-in/input.yml"
+    content: "{{ {'funhau5_input': gk_check_input} | to_nice_yaml(indent=2) }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Wait for the gatekeeper to answer
+  ansible.builtin.include_tasks: wait_api.yml
+  vars:
+    fw_wait_dir: "{{ fw_tmp }}/gk-wait_ready-in"
+    wa_module: "{{ gatekeeper_module }}"
+    wa_manifest: "{{ gk_manifest }}"
+    wa_what: gatekeeper
+    wa_id: "container {{ gk_vmid }}"
+
+- name: "The gatekeeper answers"
+  ansible.builtin.debug:
+    msg: "The gatekeeper answers: {{ fw_ready.detail | default('ready') }}"
+  changed_when: gk_created_vmid | default('') != ''

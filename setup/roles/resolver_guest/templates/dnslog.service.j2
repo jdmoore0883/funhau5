@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# Writes dnsdist's second dnstap feed to {{ resolver_guest_dnslog_file }}: one
+# JSON line per lookup, rotated by size. The main server streams it.
+[Unit]
+Description=Lookup log writer for dnsdist
+Before=dnsdist.service
+
+[Service]
+User={{ resolver_guest_dnslog_user }}
+Group={{ resolver_guest_dnslog_user }}
+UMask=0027
+RuntimeDirectory=dnslog
+RuntimeDirectoryMode=0750
+LogsDirectory=dnslog
+LogsDirectoryMode=0750
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 {{ resolver_guest_dnslog_bin }} --socket {{ resolver_guest_dnslog_socket }} --file {{ resolver_guest_dnslog_file }}
+Restart=always
+RestartSec=5
+# It reads what honeypots and the internet send.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+MemoryMax=64M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

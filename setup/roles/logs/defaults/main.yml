@@ -1,0 +1,44 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The log section: the log disk (added through the Proxmox API, XFS with
+# project quotas), the stream and parser users, their programs and units.
+# The folder, users and unit name are the honeypot role's (honeypot_logs_*).
+
+# The disk: found again by its serial (Proxmox's serial= option), never by
+# its device name. Grown later from the Midway (enlarging only).
+logs_disk_serial: funhau5-logs
+logs_disk_gb: 10
+# Kept free on the storage after adding it (GB): new honeypots still fit.
+logs_disk_spare_gb: 8
+logs_fs_label: funhau5logs
+logs_mount_options: prjquota,nodev,nosuid,noexec,noatime
+# systemd's name for the mount (the path, escaped).
+logs_mount_unit: var-lib-funhau5-logs.mount
+
+logs_parse_unit: funhau5-logparse
+logs_parse_interval: 5
+logs_bin_dir: /opt/funhau5/bin
+
+# The syslog listener (T-054): rsyslog takes the firewall's remote logging on
+# the main server's LAN 1 address only (firewall_log_port, TCP), from the
+# senders in the allowlist file alone (source class per address: "firewall"
+# now, "honeypot" later on a port of its own; edit the file, then
+# systemctl kill -s HUP rsyslog). It keeps the firewall's WAN 2 lines in a
+# local file, moved to .1 at the size below (at most two files on the system
+# disk); a local stream (funhau5-logstream@fw-0) follows it into the
+# firewall's log folder (fw-<id>) for the parser, the same as a honeypot's.
+logs_syslog_conf: /etc/rsyslog.d/60-funhau5.conf
+logs_syslog_senders: /etc/funhau5/logging/senders.json
+logs_syslog_dir: /var/log/funhau5
+logs_syslog_file: "{{ logs_syslog_dir }}/firewall.log"
+logs_syslog_roll_bytes: 67108864
+logs_syslog_roll: "{{ logs_bin_dir }}/funhau5-syslog-roll"
+logs_syslog_command: "{{ logs_bin_dir }}/funhau5-firewall-log"
+logs_syslog_max_sessions: 4
+# Funhau5's own ranges (zone 1, zone 2: firewall_zone2_net), as address
+# prefixes: a honeypot's line to one of them is internal, not kept.
+logs_syslog_internal: ["{{ firewall_lan1_net }}.", "198.18.", "198.19."]
+# The firewall's log folder (fw-<id>) and its stream instance (fw-0).
+logs_fw_segment: fw

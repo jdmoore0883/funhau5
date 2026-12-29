@@ -1,0 +1,261 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Build the gatekeeper (T-071), an unprivileged container. The core does
+# every Proxmox step and makes the secrets; the module's build turns the
+# neutral description into OpenWrt's first-boot files. Proxmox's API can't
+# write into a container, so the core adds those files to a copy of the
+# module's rootfs tarball (owned by the container's root), uploads it as a
+# one-time template, creates the container from it and deletes the template
+# again (decided 2026-12-21). The rootfs tarball is kept in the work folder
+# for the next build.
+
+- name: The operator's password hash
+  ansible.builtin.include_tasks: operator_hash.yml
+
+- name: Add the download folder (root only)
+  ansible.builtin.file:
+    path: "{{ fw_workdir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Look for the gatekeeper's rootfs from an earlier run
+  ansible.builtin.stat:
+    path: "{{ fw_workdir }}/{{ gk_image.file }}"
+    checksum_algorithm: sha256
+  register: gk_image_stat
+
+- name: "Download {{ gk_image.file }} (about 5 MB)"
+  ansible.builtin.get_url:
+    url: "{{ gk_image.url }}"
+    dest: "{{ fw_workdir }}/{{ gk_image.file }}"
+    checksum: "sha256:{{ gk_image.sha256 }}"
+    owner: root
+    group: root
+    mode: "0600"
+    force: true
+    timeout: 60
+  when: not gk_image_stat.stat.exists or gk_image_stat.stat.checksum != gk_image.sha256
+
+- name: Pick WAN 1's MAC
+  ansible.builtin.set_fact:
+    fw_wan1_mac: "{{ '%s:%02X:%02X' | format(firewall_wan1_mac_prefix, 256 | random, 256 | random) }}"
+
+- name: The gatekeeper's secrets
+  ansible.builtin.include_tasks: keys.yml
+  vars:
+    keys_name: "{{ gatekeeper_name }}"
+    keys_host: "{{ firewall_lan1_fw }}"
+    keys_api_file: "{{ gatekeeper_api_file }}"
+    keys_cert_file: "{{ gatekeeper_cert_file }}"
+    keys_root_file: "{{ gatekeeper_root_file }}"
+
+- name: The neutral description of the gatekeeper, for its module
+  ansible.builtin.set_fact:
+    gk_fingerprint: "{{ keys_fingerprint }}"
+    gk_input: >-
+      {{ gk_check_input | combine({
+        'firewall': {'name': gatekeeper_name, 'domain': firewall_domain, 'timezone': firewall_timezone},
+        'lists': {'bogons': firewall_bogons, 'honeypot_wan': []},
+        'rules': gatekeeper_rules,
+        'forwards': gatekeeper_forwards,
+        'dns': gk_dns,
+        'logins': {'root_hash': fw_root_hash, 'operator': {'name': funhau5_operator, 'hash': fw_operator_hash}},
+        'api': gk_check_input.api | combine({'secret_hash': fw_api_secret_hash}),
+        'files': {'certificate': 'web.crt', 'private_key': 'web.key'}}) }}
+  no_log: true
+
+- name: Run the module's build
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_module: "{{ gatekeeper_module }}"
+    mc_entry: build
+    mc_input: "{{ gk_input }}"
+    mc_files:
+      - { src: "{{ fw_cert_dir }}/web.crt", name: web.crt }
+      - { src: "{{ fw_cert_dir }}/web.key", name: web.key }
+    mc_collect: true
+
+- name: Delete the certificate's private key here (it is in the gatekeeper's first-boot files now)
+  ansible.builtin.file:
+    path: "{{ fw_cert_dir }}"
+    state: absent
+
+- name: Check the files the build listed
+  ansible.builtin.assert:
+    that:
+      - fw_results.files | default([]) | length > 0
+      - fw_results.files | map(attribute='name') | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length == fw_results.files | length
+      - fw_results.files | map(attribute='content') | difference(['file']) | length == 0
+      - fw_results.files | map(attribute='attach') | difference(['rootfs']) | length == 0
+      - fw_results.files | map(attribute='path') | select('match', '^(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$') | list | length == fw_results.files | length
+      - fw_results.files | map(attribute='mode') | map('string') | select('match', '^0[0-7]{3}$') | list | length == fw_results.files | length
+      - fw_results.files | map(attribute='sha512') | select('match', '^[0-9a-f]{128}$') | list | length == fw_results.files | length
+      - fw_results.guest_settings | default({}) | length == 0
+    fail_msg: The gatekeeper's module's build left a results file the core can't use.
+    quiet: true
+
+- name: Checksum the files it left
+  ansible.builtin.stat:
+    path: "{{ fw_out_dir }}/{{ item.name }}"
+    checksum_algorithm: sha512
+  loop: "{{ fw_results.files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: gk_file_sums
+
+- name: Stop if a file doesn't match its checksum
+  ansible.builtin.assert:
+    that: gk_file_sums.results | map(attribute='stat.checksum', default='') | list
+      == fw_results.files | map(attribute='sha512') | list
+    fail_msg: A file from the gatekeeper's module's build doesn't match its checksum.
+    quiet: true
+
+- name: Name the one-time template
+  ansible.builtin.set_fact:
+    gk_template_file: "funhau5-{{ gatekeeper_name }}-{{ '%012x' | format(281474976710655 | random) }}.tar.gz"
+    gk_files: "{{ fw_results.files }}"
+
+- name: Add the first-boot files to a copy of the rootfs (owned by the container's root)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      work="$TMP/gk-template"
+      rm -rf "$work"; mkdir -m 0700 "$work" "$work/root"
+      gzip -dc "$IMAGE" > "$work/rootfs.tar"
+      while IFS=$'\t' read -r name path mode; do
+        mkdir -p "$work/root$(dirname "$path")"
+        cp "$OUT/$name" "$work/root$path"
+        tar -C "$work/root" --append -f "$work/rootfs.tar" --owner=0 --group=0 --numeric-owner \
+          --mode="$mode" --no-recursion ".$path"
+      done <<< "$FILES"
+      gzip -n -6 < "$work/rootfs.tar" > "$TMP/$TEMPLATE"
+      chmod 0600 "$TMP/$TEMPLATE"
+      rm -rf "$work"
+    executable: /bin/bash
+  environment:
+    TMP: "{{ fw_tmp }}"
+    OUT: "{{ fw_out_dir }}"
+    IMAGE: "{{ fw_workdir }}/{{ gk_image.file }}"
+    TEMPLATE: "{{ gk_template_file }}"
+    FILES: "{{ gk_files | map(attribute='name') | zip(gk_files | map(attribute='path'), gk_files | map(attribute='mode'))
+      | map('join', '\t') | join('\n') }}"
+  changed_when: true
+
+- name: Delete the build's files here (they are in the template now)
+  ansible.builtin.file:
+    path: "{{ fw_out_dir }}"
+    state: absent
+
+- name: Create the gatekeeper from a one-time template
+  block:
+    - name: Checksum the one-time template
+      ansible.builtin.stat:
+        path: "{{ fw_tmp }}/{{ gk_template_file }}"
+        checksum_algorithm: sha512
+      register: gk_template_stat
+
+    - name: Upload it
+      ansible.builtin.include_tasks: pve_upload.yml
+      vars:
+        up_content: vztmpl
+        up_file: "{{ fw_tmp }}/{{ gk_template_file }}"
+        up_sha512: "{{ gk_template_stat.stat.checksum }}"
+
+    - name: Remember it (it holds secrets)
+      ansible.builtin.set_fact:
+        gk_template: "{{ gatekeeper_template_storage }}:vztmpl/{{ gk_template_file }}"
+
+    - name: Get a free ID
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: /cluster/nextid
+
+    - name: Describe the gatekeeper
+      ansible.builtin.set_fact:
+        gk_new_vmid: "{{ pve_data | string }}"
+        gk_form: >-
+          {{ {
+            'vmid': pve_data | string,
+            'ostemplate': gk_template,
+            'hostname': gatekeeper_name,
+            'pool': firewall_pool,
+            'description': 'Funhau5 gatekeeper (' ~ gk_manifest.title | default(gatekeeper_module) ~ '), built by Stage 2.',
+            'ostype': gk_manifest.guest.ostype,
+            'unprivileged': 1 if gk_manifest.guest.unprivileged | default(true) | bool else 0,
+            'arch': fw_arch.stdout,
+            'cores': gk_manifest.guest.cores,
+            'memory': gk_manifest.guest.memory,
+            'swap': gk_manifest.guest.swap,
+            'cpuunits': firewall_shares,
+            'rootfs': fw_vm_storage ~ ':' ~ gk_manifest.guest.disk_gb,
+            'onboot': 1,
+            'startup': gatekeeper_startup
+          } | combine({'features': gk_manifest.guest.features | map('regex_replace', '$', '=1') | join(',')}
+          if gk_manifest.guest.features | default([]) | length > 0 else {}) }}
+
+    - name: Add the gatekeeper's NICs (in the module's order)
+      ansible.builtin.set_fact:
+        gk_form: >-
+          {{ gk_form | combine({('net' ~ gk_idx): 'name=eth' ~ gk_idx ~ ',firewall=0,bridge='
+          ~ ((fw_wan_bridge ~ ',hwaddr=' ~ fw_wan1_mac) if gk_nic_role == 'uplink'
+          else fw_lan1_bridge if gk_nic_role == 'management' else fw_transit_bridge)}) }}
+      loop: "{{ gk_manifest.guest.nics }}"
+      loop_control:
+        loop_var: gk_nic_role
+        index_var: gk_idx
+
+    - name: "Create the gatekeeper ({{ gatekeeper_name }}, {{ gk_new_vmid }})"
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc"
+        pve_form: "{{ gk_form }}"
+
+    - name: Remember that this run made it
+      ansible.builtin.set_fact:
+        gk_created_vmid: "{{ gk_new_vmid }}"
+        gk_vmid: "{{ gk_new_vmid }}"
+
+    # Tags only once it is in the pool (as for the resolver and the
+    # honeypots): on create, Proxmox checks them on /vms/<id>, where the
+    # token has no rights yet. The tags are how the core finds it again.
+    - name: "Tag the gatekeeper {{ gk_vmid }}"
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_vmid }}/config"
+        pve_form:
+          tags: "{{ gatekeeper_tags }}"
+
+  always:
+    - name: Delete the one-time template here
+      ansible.builtin.file:
+        path: "{{ fw_tmp }}/{{ gk_template_file }}"
+        state: absent
+
+    - name: Delete the one-time template on Proxmox (it holds secrets)
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ gatekeeper_template_storage }}/content/{{ gk_template | urlencode }}"
+      when: gk_template | default('') != ''
+
+    - name: Forget it
+      ansible.builtin.set_fact:
+        gk_template: ""
+
+- name: Start it
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_vmid }}/status/start"
+
+- name: "Started the gatekeeper"
+  ansible.builtin.debug:
+    msg: "Gatekeeper {{ gk_vmid }} ({{ gatekeeper_name }}) started; its first boot takes about half a minute."
+  changed_when: true

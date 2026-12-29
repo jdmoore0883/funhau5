@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+# OPNsense release installed by opnsense-bootstrap (pinned with FreeBSD 15.1).
+opnsense_release: "26.7"
+
+# opnsense-bootstrap, from OPNsense's own repository (master, not pinned;
+# decided 2026-12-08, used in test 1b). It goes onto the seed ISO.
+opnsense_bootstrap_url: https://raw.githubusercontent.com/opnsense/update/master/src/bootstrap/opnsense-bootstrap.sh.in
+
+# OPNsense's NTP servers.
+opnsense_timeservers: 0.opnsense.pool.ntp.org 1.opnsense.pool.ntp.org 2.opnsense.pool.ntp.org 3.opnsense.pool.ntp.org
+
+# The hypervisor's guest agent (entry point guest_agent): the plugin, its API
+# (after /api/), and how often to look whether a firmware job has finished
+# (every 5 seconds: 180 is 15 minutes).
+opnsense_agent_plugin: os-qemu-guest-agent
+opnsense_agent_api: qemuguestagent
+opnsense_firmware_wait_tries: 180
+
+# Remote logging (entry point set_logging): the destination's description,
+# how this module finds its own again; the source application to send (the
+# firewall log), the first of these names OPNsense offers, else the one whose
+# label names the firewall; RFC 5424 lines (full timestamps, with the year).
+opnsense_log_descr: Funhau5 firewall log to the main server
+opnsense_log_programs: [filter, filterlog]
+opnsense_log_rfc5424: "1"

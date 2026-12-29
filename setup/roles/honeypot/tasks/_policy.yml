@@ -1,0 +1,31 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Replace the honeypot segment's rules on the firewall (the firewall module's
+# apply_policy): the segment's fixed rules (segment role, rules.yml), plus,
+# with internet access, out through WAN 2 just before the default deny. The
+# bogon, hairpin, spoofing and encrypted DNS blocks come first either way.
+# In: hp_internet (true or false), hp_end_connections (optional, true: end
+#     the guest's open connections too), and sg_id, sg_nic, sg_guest,
+#     sg_rules, sg_lists, fw_check_input (the segment role).
+
+- name: The rules
+  ansible.builtin.set_fact:
+    hp_rules: >-
+      {{ (sg_rules[:-1] + [{'name': 'Internet, through WAN 2 only', 'action': 'allow',
+      'from': sg_guest, 'to': 'any', 'via': 'wan2'}] + sg_rules[-1:]) if hp_internet | bool else sg_rules }}
+
+- name: "{{ 'Allow' if hp_internet | bool else 'Block' }} its internet access on the firewall"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: module_call.yml
+    mc_entry: apply_policy
+    mc_input: >-
+      {{ fw_check_input | combine({
+      'segments': fw_check_input.segments | rejectattr('name', 'equalto', sg_id) | list
+        + [{'name': sg_id, 'role': 'honeypot', 'nic': sg_nic | int}],
+      'lists': sg_lists,
+      'segment': {'name': sg_id} | combine({'end_connections': sg_guest}
+        if hp_end_connections | default(false) | bool else {}),
+      'rules': {sg_id: hp_rules}}) }}

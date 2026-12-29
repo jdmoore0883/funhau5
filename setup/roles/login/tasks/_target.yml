@@ -1,0 +1,77 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One device of sync.yml: its module's set_login, if the hash changed since
+# it last took it, if it waits, or on every Stage 2 run. A failure is kept as
+# waiting, with its reason; the device keeps its old password until then.
+# In: lg_target (key, module, input, requests), lg_state, lg_fp, lg_operator.
+# Out: lg_new[key].
+
+- name: "Does {{ lg_target.key }} need the password?"
+  ansible.builtin.set_fact:
+    lg_was: "{{ lg_state[lg_target.key] | default({}) }}"
+
+- name: "Pass it on to {{ lg_target.key }}"
+  when: login_force | bool or lg_was.sent | default('') != lg_fp or lg_was.pending | default(false) | bool
+  block:
+    - name: Proxmox, and the firewall VM (for guest_exec)
+      when: lg_target.requests | bool
+      block:
+        - name: Read the firewall module's manifest
+          ansible.builtin.include_vars:
+            file: "{{ firewall_modules_dir }}/{{ lg_target.module }}/manifest.yml"
+            name: fw_manifest
+
+        - name: Connect to Proxmox
+          ansible.builtin.include_role:
+            name: firewall
+            tasks_from: proxmox.yml
+
+        - name: Find the firewall VM
+          ansible.builtin.include_role:
+            name: firewall
+            tasks_from: find_firewall.yml
+
+        - name: Stop if there is no firewall VM
+          ansible.builtin.fail:
+            msg: No firewall VM ({{ firewall_name }}).
+          when: fw_vmid == ''
+
+    - name: "Stop if {{ lg_target.module }} has no set_login"
+      ansible.builtin.fail:
+        msg: "The module {{ lg_target.module }} has no set_login. Run the firewall section, to update it (sudo funhau5-setup firewall)."
+      when: >-
+        'set_login' not in (lookup('ansible.builtin.file', firewall_modules_dir ~ '/' ~ lg_target.module ~ '/manifest.yml')
+        | from_yaml).entry_points | default([])
+
+    - name: "Call {{ lg_target.module }}'s set_login"
+      ansible.builtin.include_role:
+        name: firewall
+        tasks_from: "{{ 'module_call_requests.yml' if lg_target.requests | bool else 'module_call.yml' }}"
+      vars:
+        mc_module: "{{ lg_target.module }}"
+        mc_entry: set_login
+        mc_collect: true
+        mc_timeout: 300
+        mc_input: >-
+          {{ lg_target.input | combine({'login': {'name': lg_operator,
+          'hash': ansible_facts.getent_shadow[lg_operator][0]}}) }}
+
+    - name: "{{ lg_target.key }} has it"
+      ansible.builtin.set_fact:
+        lg_new: >-
+          {{ lg_new | combine({lg_target.key: {'sent': lg_fp, 'pending': false, 'error': '',
+          'detail': fw_results.detail | default('') | string | truncate(200), 'time': lg_now}}) }}
+
+  rescue:
+    - name: "{{ lg_target.key }} waits"
+      ansible.builtin.set_fact:
+        lg_new: >-
+          {{ lg_new | combine({lg_target.key: {'sent': lg_was.sent | default(''), 'pending': true,
+          'error': ansible_failed_result.msg | default('failed') | string | truncate(300),
+          'detail': lg_was.detail | default(''), 'time': lg_now}}) }}
+
+    - name: "{{ lg_target.key }} waits"
+      ansible.builtin.debug:
+        msg: "{{ lg_target.key }} didn't take the password yet; it waits: {{ lg_new[lg_target.key].error }}"

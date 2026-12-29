@@ -1,0 +1,31 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by set_uplink): does the WAN have its
+# address yet? Waits 5 seconds first, except the first time.
+# In:  opn_up_if, opn_up_static, opn_wait_try, funhau5_input.segment.
+# Out: opn_up_addr (the address, or '').
+#
+# Ansible decides which repeats of a looped include run before the first one
+# does, so the loop's own "when" can't end it early: each repeat checks for
+# itself and, once opn_up_addr is set, does nothing (no call, no pause).
+
+- name: Look once more, if still needed
+  when: opn_up_addr | default('') == ''
+  block:
+    - name: Wait a little
+      ansible.builtin.pause:
+        seconds: 5
+      when: opn_wait_try | int > 0
+
+    - name: OPNsense's interfaces
+      ansible.builtin.include_tasks: _interfaces.yml
+
+    - name: Keep the address, if it is the one wanted
+      ansible.builtin.set_fact:
+        opn_up_addr: >-
+          {{ opn_up_now if opn_up_now is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+          and (not opn_up_static | bool or opn_up_now == funhau5_input.segment.address) else '' }}
+      vars:
+        opn_up_now: "{{ ((opn_ifs[opn_up_if] | default({})).addr4 | default('', true)).split('/') | first }}"

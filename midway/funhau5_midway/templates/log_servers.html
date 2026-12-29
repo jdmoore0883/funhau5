@@ -1,0 +1,80 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Log servers (Bigtop exports, T-066): where the events go, and which
+    sources each one gets. Every change is saved here at once and applied
+    as one job. Switches send the state they ask for. #}
+{% extends "base.html" %}
+{% block title %}Log servers{% endblock %}
+{% block content %}
+<section class="section">
+  <h1 class="heading">Log servers</h1>
+  <p class="muted">Send the honeypots', the resolver's and the firewall's events to your own log servers (a SIEM, a syslog server), as JSON, one event per message. Only events that come after a source is switched on are sent; while a log server can't be reached, they wait on the main server's log disk and go out when it is back. The install name ({{ install }}) and the largest event ({{ max_event // 1024 }} KiB) are on <a href="{{ url_for('main.settings_page', _anchor='exports') }}">Settings</a>.</p>
+  {%- if apply_job %}
+  <p class="sub"><a href="{{ url_for('main.job_detail', job_id=apply_job.id) }}">Your changes are being applied ({{ 'running' if apply_job.state == 'running' else 'waiting' }})</a>.</p>
+  {%- endif %}
+  {%- for s in servers %}
+  {%- set st = status[s.id] %}
+  <div class="panel" id="s{{ s.id }}">
+    <form method="post" action="{{ url_for('main.log_server_switch', server_id=s.id) }}" class="switch-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="switch" type="submit" role="switch" name="on" value="{{ 'off' if s.enabled else 'on' }}" aria-checked="{{ 'true' if s.enabled else 'false' }}" aria-labelledby="s{{ s.id }}-label"><span class="switch-knob"></span></button>
+      <span id="s{{ s.id }}-label"><strong>{{ s.name }}</strong>: {{ s.kind.title }}, {{ s.kind.describe(s.settings) }}</span>
+    </form>
+    {%- for w in warnings[s.id] %}<p class="alert" role="note">{{ w }}</p>{% endfor %}
+    <p class="sub">
+      {%- if st.state == 'off' %}Off: nothing is sent.
+      {%- elif st.state == 'not running' %}Not sending: Fluent Bit isn't running{{ ' yet' if apply_job }}.
+      {%- elif st.state == 'retrying' %}<strong>Can't reach it:</strong> events wait on the log disk and are sent once it answers ({{ st.retries }} tries so far).
+      {%- else %}Sending: {{ '{:,}'.format(st.sent) }} event{{ '' if st.sent == 1 else 's' }} since Fluent Bit last started{% if st.errors %}, {{ st.errors }} failed{% endif %}{% if st.dropped %}, {{ st.dropped }} dropped{% endif %}.{% endif %}
+      {%- if st.last_sent %} Last sent {{ st.last_sent | ago }}.{% endif %}
+      Waiting to be sent, or sent and kept for a while: {{ held | nbytes if held else 'nothing' }}.</p>
+    <h2 class="subheading">Sources</h2>
+    {%- if not sources %}<p class="muted">No honeypots, resolver or firewall logs yet.</p>{% endif %}
+    {%- for src in sources %}
+    {%- set on = src.key in s.sources %}
+    <form method="post" action="{{ url_for('main.log_server_source', server_id=s.id) }}" class="switch-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="source" value="{{ src.key }}">
+      <button class="switch" type="submit" role="switch" name="on" value="{{ 'off' if on else 'on' }}" aria-checked="{{ 'true' if on else 'false' }}" aria-labelledby="s{{ s.id }}-{{ src.key }}"><span class="switch-knob"></span></button>
+      <span id="s{{ s.id }}-{{ src.key }}">{{ src.title }}</span>
+    </form>
+    {%- endfor %}
+    {%- if sources %}<p class="sub">A new honeypot starts switched off. Kept logs (from deleted honeypots) are never sent.</p>{% endif %}
+    <div class="row-actions">
+      <a class="button button-quiet" href="{{ url_for('main.log_server_edit', server_id=s.id) }}">Change</a>
+      {%- set test_job = test_jobs.get(s.id) %}
+      {%- if test_job %}
+      <a class="sub" href="{{ url_for('main.job_detail', job_id=test_job.id) }}">Test event {{ 'going out' if test_job.state == 'running' else 'waiting' }}</a>
+      {%- else %}
+      <form method="post" action="{{ url_for('main.log_server_test', server_id=s.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <button class="button button-quiet" type="submit"{{ '' if s.enabled and not apply_job else ' disabled' }} title="{{ 'Sends one event marked as a test' if s.enabled else 'Switch it on first' }}">Send a test event</button>
+      </form>
+      {%- endif %}
+      <details class="confirm">
+        <summary class="button button-quiet">Delete</summary>
+        <form method="post" action="{{ url_for('main.log_server_delete', server_id=s.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <p class="sub">Delete {{ s.name }}? Events not yet sent to it are dropped. The logs themselves stay.</p>
+          <button class="button button-danger" type="submit">Yes, delete it</button>
+        </form>
+      </details>
+    </div>
+  </div>
+  {%- endfor %}
+  {%- if can_add %}
+  <div class="panel">
+    <h2 class="subheading">Add a log server</h2>
+    <form method="get" action="{{ url_for('main.log_server_new') }}" class="form form-row">
+      <label for="new-type">Type</label>
+      <select id="new-type" name="type">
+        {%- for t in types.values() %}<option value="{{ t.name }}">{{ t.title }}</option>{% endfor %}
+      </select>
+      <button class="button" type="submit">Next</button>
+    </form>
+  </div>
+  {%- else %}
+  <p class="sub">One log server for now; more will come.</p>
+  {%- endif %}
+</section>
+{% endblock %}

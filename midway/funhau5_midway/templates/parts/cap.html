@@ -1,0 +1,21 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The cap on a honeypot's network interface, changed as a job. #}
+<section class="section" id="cap">
+  <h2 class="subheading">Interface cap</h2>
+  <div class="panel">
+    <p class="sub">The most this honeypot can send, and the most it can receive, all its traffic together. Proxmox holds it, so it works whatever the firewall does. Empty for no cap. Its log stream goes through the same interface: a very low cap can delay its logs.</p>
+    {%- if cap_error %}
+    <p class="alert" role="alert">{{ cap_error }}</p>
+    {%- endif %}
+    {%- if cap is none %}
+    <p class="sub">Not known: this honeypot was created before caps. Set one here.</p>
+    {%- endif %}
+    <form method="post" action="{{ url_for('main.honeypot_cap', module=row.module) }}#cap" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="cap-mbit">Cap (Mbit/s)</label>
+      <input id="cap-mbit" class="input-small" name="mbit" value="{{ cap or '' }}" placeholder="no cap" inputmode="numeric" pattern="[0-9]{0,5}" autocomplete="off">
+      <button class="button" type="submit"{{ '' if row.internet_switch else ' disabled' }}>Change</button>
+    </form>
+  </div>
+</section>

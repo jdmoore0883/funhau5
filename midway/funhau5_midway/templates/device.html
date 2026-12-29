@@ -1,0 +1,28 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Every device's page: honeypots, the firewall, the main server, the resolver.
+    What it shows comes from dev (devices.py). #}
+{% extends "base.html" %}
+{% block title %}{{ row.name }}{% endblock %}
+{% block head %}
+{%- if tab.charts %}
+  <link rel="stylesheet" href="{{ url_for('main.dygraphs', name='dygraph.min.css') }}">
+  <script src="{{ url_for('main.dygraphs', name='dygraph.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='charts.js') }}" defer></script>
+{%- endif %}
+{%- endblock %}
+{% block content %}
+<section class="section">
+  <p class="sub"><a href="{{ url_for('main.index') }}">Honeypots</a> ›</p>
+  <div class="section-head">
+    <h1 class="heading">{{ row.name }}</h1>
+    <span class="sub">{{ row.role }}{% if row.kind == 'core' %} · core{% endif %}</span>
+  </div>
+  {% include "parts/device.html" %}
+</section>
+{%- set charts = tab.charts %}
+{%- set note = ("Times in UTC. " ~ ((("Lookups come from its log" ~ ("; " if tab.key == 'stats' else ".")) if dev.dns else "Hits come from its logs; ") if dev.folder else "") ~ ("CPU, RAM and network come from Proxmox." if tab.key == 'stats' else "")) | trim %}
+{%- for part in tab.parts %}
+{% include part %}
+{%- endfor %}
+{% endblock %}

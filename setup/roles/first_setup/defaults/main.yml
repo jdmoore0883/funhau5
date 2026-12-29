@@ -1,0 +1,22 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+# Setup's own files: each section's summary, the firewall's image download
+# (in a root-only subfolder). No secrets.
+funhau5_setup_dir: /var/lib/funhau5/setup
+
+# Secrets: one NAME=value file each, readable by root and this group only.
+funhau5_secrets_dir: /etc/funhau5/secrets
+funhau5_secrets_group: funhau5
+# Secrets kept root-only (0600): SSH private keys, which ssh refuses otherwise.
+funhau5_secrets_owner_only:
+  - resolver-ssh
+
+# cloud-init's copies of the first-boot data (they hold the Proxmox token).
+cloud_init_disabled_flag: /etc/cloud/cloud-init.disabled
+cloud_init_copies:
+  - vendor-data.txt
+  - vendor-data.txt.i
+  - vendor-cloud-config.txt
+  - obj.pkl

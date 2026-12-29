@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""Streams one honeypot log file to the main server, over SSH.
+
+One systemd instance per log file (funhau5-logstream@<segment>-<index>),
+run as an unprivileged user. The core writes each instance's settings in a
+drop-in (environment) and hands over the stream key and the guest's host
+key as credentials:
+
+    FUNHAU5_HOST   the guest's address
+    FUNHAU5_PORT   its SSH port
+    FUNHAU5_INDEX  the file's position in the module's list
+    FUNHAU5_DIR    the honeypot's log folder (raw/<index>/, stream/)
+    FUNHAU5_USER   the account inside the guest (default: monitor)
+    $CREDENTIALS_DIRECTORY/stream-key, $CREDENTIALS_DIRECTORY/known_hosts
+
+A local file (the firewall's, written by the main server's syslog listener)
+is streamed the same way without SSH: FUNHAU5_LOCAL names the same forced
+command, installed on the main server, run here with the request in
+SSH_ORIGINAL_COMMAND. FUNHAU5_HOST and the credentials are then not used.
+
+The guest's forced command takes "<index> <inode> <offset>" and answers a
+header line "<inode> <offset>", then the file's bytes from there, live
+(module-contract.md). Bytes are appended to raw/<index>/<seq>.log; what has
+been written for sure is recorded in stream/<index>.json (the guest file's
+inode and offset, and the raw file's name and size), written after the
+bytes. The parser reads a raw file only up to that size, and a restart cuts
+the raw file back to it, so a crash neither loses nor repeats anything.
+Everything received is hostile: it is stored as bytes, never interpreted.
+The stream ends when the guest rotates the file or the connection drops;
+systemd starts it again (with a delay).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+READ_SIZE = 65536
+# A new raw file after this many bytes, so the parser can delete what it
+# has read.
+ROLL_BYTES = 4 * 1024 * 1024
+# The state is written at most this often (and when the stream ends).
+COMMIT_SECONDS = 1.0
+HEADER_MAX = 64
+HEADER = re.compile(rb"^(0|[1-9][0-9]{0,17}) (0|[1-9][0-9]{0,17})\n$")
+HOST = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,3}){3}$")
+USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+class StreamError(Exception):
+    """Something the instance can't go on with (bad settings or answer)."""
+
+
+def settings(env):
+    """The instance's settings from its environment, checked."""
+    host = env.get("FUNHAU5_HOST", "")
+    port = env.get("FUNHAU5_PORT", "22")
+    index = env.get("FUNHAU5_INDEX", "")
+    folder = env.get("FUNHAU5_DIR", "")
+    user = env.get("FUNHAU5_USER", "monitor")
+    creds = env.get("CREDENTIALS_DIRECTORY", "")
+    local = env.get("FUNHAU5_LOCAL", "")
+    if local:
+        if not os.path.isabs(local) or not os.path.isfile(local):
+            raise StreamError(f"bad FUNHAU5_LOCAL: {local!r}")
+        if not index.isdigit() or int(index) > 63:
+            raise StreamError(f"bad FUNHAU5_INDEX: {index!r}")
+        if not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise StreamError(f"bad FUNHAU5_DIR: {folder!r}")
+        return {"local": local, "index": int(index), "dir": folder}
+    if not HOST.match(host):
+        raise StreamError(f"bad FUNHAU5_HOST: {host!r}")
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise StreamError(f"bad FUNHAU5_PORT: {port!r}")
+    if not index.isdigit() or int(index) > 63:
+        raise StreamError(f"bad FUNHAU5_INDEX: {index!r}")
+    if not os.path.isabs(folder) or not os.path.isdir(folder):
+        raise StreamError(f"bad FUNHAU5_DIR: {folder!r}")
+    if not USER.match(user):
+        raise StreamError(f"bad FUNHAU5_USER: {user!r}")
+    if not creds or not os.path.isdir(creds):
+        raise StreamError("no credentials (CREDENTIALS_DIRECTORY)")
+    return {
+        "host": host,
+        "port": int(port),
+        "index": int(index),
+        "dir": folder,
+        "user": user,
+        "key": os.path.join(creds, "stream-key"),
+        "known_hosts": os.path.join(creds, "known_hosts"),
+    }
+
+
+def ssh_command(cfg, request):
+    """The SSH client's command line: the pinned host key, nothing else."""
+    return [
+        "ssh",
+        "-F", "/dev/null",
+        "-T",
+        "-o", "BatchMode=yes",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "IdentityFile=" + cfg["key"],
+        "-o", "UserKnownHostsFile=" + cfg["known_hosts"],
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "UpdateHostKeys=no",
+        "-o", "HostKeyAlias=guest",
+        "-o", "CheckHostIP=no",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ForwardAgent=no",
+        "-o", "ForwardX11=no",
+        "-o", "ClearAllForwardings=yes",
+        "-o", "PermitLocalCommand=no",
+        "-o", "RequestTTY=no",
+        "-p", str(cfg["port"]),
+        f"{cfg['user']}@{cfg['host']}",
+        request,
+    ]  # fmt: skip
+
+
+def paths(cfg):
+    raw = os.path.join(cfg["dir"], "raw", str(cfg["index"]))
+    state = os.path.join(cfg["dir"], "stream", f"{cfg['index']}.json")
+    return raw, state
+
+
+def read_state(path):
+    """The last state, or a fresh one. A broken file starts afresh."""
+    fresh = {"ino": 0, "offset": 0, "seq": 1, "size": 0, "received": 0, "gaps": 0, "files": 0}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return fresh
+    if not isinstance(data, dict):
+        return fresh
+    state = dict(fresh)
+    for key in fresh:
+        value = data.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            state[key] = value
+    state["seq"] = max(state["seq"], 1)
+    return state
+
+
+def write_state(path, state):
+    """Written whole and renamed into place: never half a file."""
+    tmp = path + ".tmp"
+    state = dict(state, updated=round(time.time(), 3))
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+def raw_name(raw, seq):
+    return os.path.join(raw, f"{seq:012d}.log")
+
+
+def open_raw(raw, state):
+    """The current raw file, cut back to what the state says was written."""
+    os.makedirs(raw, exist_ok=True)
+    name = raw_name(raw, state["seq"])
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o640)
+    if os.fstat(fd).st_size != state["size"]:
+        os.ftruncate(fd, state["size"])
+    os.lseek(fd, state["size"], os.SEEK_SET)
+    return fd
+
+
+def read_header(stream):
+    """The header line, at most HEADER_MAX bytes, or None if it ended."""
+    line = b""
+    while not line.endswith(b"\n"):
+        ch = stream.read(1)
+        if not ch:
+            return None
+        line += ch
+        if len(line) > HEADER_MAX:
+            raise StreamError("the guest's header is too long")
+    m = HEADER.match(line)
+    if not m:
+        raise StreamError(f"bad header from the guest: {line[:HEADER_MAX]!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def start_position(state, ino, offset):
+    """The state after the header: where the bytes now start.
+
+    The same inode and offset as asked: nothing lost. Another inode from 0:
+    the guest moved on to a new file (after a rotation; whether the end of
+    the old one was missed can't be told here, so it counts as a new file).
+    Anything else (the same inode from elsewhere, or another inode from
+    the middle) is a gap.
+    """
+    state = dict(state)
+    if ino == state["ino"] and offset == state["offset"]:
+        return state
+    if ino != state["ino"] and offset == 0:
+        state["files"] += 1
+    else:
+        state["gaps"] += 1
+    state["ino"] = ino
+    state["offset"] = offset
+    return state
+
+
+def pump(stream, fd, state, raw, state_path, clock=time.monotonic):
+    """Copies bytes until the stream ends; returns the last state written."""
+    last_commit = clock()
+    dirty = False
+    while True:
+        chunk = stream.read1(READ_SIZE) if hasattr(stream, "read1") else stream.read(READ_SIZE)
+        if not chunk:
+            break
+        os.write(fd, chunk)
+        state["size"] += len(chunk)
+        state["offset"] += len(chunk)
+        state["received"] += len(chunk)
+        dirty = True
+        if state["size"] >= ROLL_BYTES:
+            os.fsync(fd)
+            os.close(fd)
+            state["seq"] += 1
+            state["size"] = 0
+            fd = open_raw(raw, state)
+            write_state(state_path, state)
+            dirty = False
+            last_commit = clock()
+        elif clock() - last_commit >= COMMIT_SECONDS:
+            os.fsync(fd)
+            write_state(state_path, state)
+            dirty = False
+            last_commit = clock()
+    if dirty:
+        os.fsync(fd)
+        write_state(state_path, state)
+    os.close(fd)
+    return state
+
+
+def run(cfg, popen=subprocess.Popen):
+    raw, state_path = paths(cfg)
+    state = read_state(state_path)
+    fd = open_raw(raw, state)
+    request = f"{cfg['index']} {state['ino']} {state['offset']}"
+    if cfg.get("local"):
+        env = {"PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": request}
+        proc = popen([cfg["local"]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env)
+    else:
+        proc = popen(ssh_command(cfg, request), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    try:
+        header = read_header(proc.stdout)
+        if header is None:
+            os.close(fd)
+            return proc.wait()
+        state = start_position(state, *header)
+        write_state(state_path, state)
+        state = pump(proc.stdout, fd, state, raw, state_path)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+    return proc.returncode
+
+
+def main():
+    try:
+        cfg = settings(os.environ)
+        code = run(cfg)
+    except StreamError as e:
+        print(f"funhau5-logstream: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        # Out of quota (EDQUOT) or disk: stop; systemd tries again later and
+        # the guest keeps the bytes until then.
+        print(f"funhau5-logstream: {e}", file=sys.stderr)
+        return 3
+    # The guest ends a stream on rotation (0); SSH's own failures are 255.
+    return 0 if code in (0, None) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

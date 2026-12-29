@@ -1,0 +1,92 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The DNS bridge on the host: found by its comment, else the next free vmbrN,
+# added with no host address (only the firewall and the resolver are on it).
+# Out: rs_bridge ('' in a dry run if it isn't there yet).
+
+- name: Read the host's network settings
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+- name: Find the DNS bridge by its comment
+  ansible.builtin.set_fact:
+    rs_host_nets: "{{ pve_data }}"
+    rs_bridge: >-
+      {{ pve_data | selectattr('type', 'equalto', 'bridge')
+      | selectattr('comments', 'defined')
+      | selectattr('comments', 'match', '^' ~ (resolver_bridge_comment | regex_escape) ~ '\s*$')
+      | map(attribute='iface') | first | default('') }}
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# rs_bridge is set inside, which would skip the rest of the block.
+- name: Is there a bridge to add?
+  ansible.builtin.set_fact:
+    rs_add_bridge: "{{ rs_bridge == '' and not ansible_check_mode }}"
+
+- name: Add the DNS bridge
+  when: rs_add_bridge | bool
+  block:
+    - name: Pick the next free bridge name
+      ansible.builtin.set_fact:
+        rs_bridge: >-
+          {{ range(1, 1000) | map('string') | map('regex_replace', '^', 'vmbr')
+          | reject('in', rs_host_nets | map(attribute='iface') | list) | first }}
+
+    - name: Add the bridge on the host
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+        pve_form:
+          iface: "{{ rs_bridge }}"
+          type: bridge
+          autostart: 1
+          comments: "{{ resolver_bridge_comment }}"
+
+    - name: "Added the DNS bridge"
+      ansible.builtin.debug:
+        msg: "Added {{ rs_bridge }} for segment DNS on the host (no host address)."
+      changed_when: true
+
+    - name: Remember that this run added it
+      ansible.builtin.set_fact:
+        rs_created_bridge: true
+
+- name: Apply the host's network settings (bridge new or not active)
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+  when:
+    - not ansible_check_mode
+    - rs_created_bridge | default(false) or
+      (rs_host_nets | selectattr('iface', 'equalto', rs_bridge) | map(attribute='active') | first | default(0) | int) != 1
+
+# Proxmox lists a bridge that is only pending, and a reload can end "OK" or
+# with warnings without bringing it up: check it is really there now.
+- name: Check the DNS bridge is up
+  when: not ansible_check_mode
+  block:
+    - name: Read the host's network settings again
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+    - name: Stop if it isn't
+      ansible.builtin.fail:
+        msg: >-
+          The DNS bridge {{ rs_bridge }} isn't up on the host after applying its network settings
+          (Proxmox lists it as {{ pve_data | selectattr('iface', 'equalto', rs_bridge) | map(attribute='active')
+          | first | default('missing') }}). Check the host's network settings (Proxmox: the node's
+          System, Network), then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: >-
+        (pve_data | selectattr('iface', 'equalto', rs_bridge) | map(attribute='active') | first | default(0) | int) != 1

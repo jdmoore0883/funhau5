@@ -1,0 +1,24 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The syslog type's fields (RFC 5424; TCP, UDP or TLS over TCP). #}
+<label for="f-host">Address or host name</label>
+<input id="f-host" name="host" value="{{ settings.host }}" maxlength="253" required autocomplete="off" spellcheck="false" placeholder="192.0.2.10 or siem.example.net">
+<p class="sub">It must be reachable from the main server. Funhau5's own addresses can't be used.</p>
+<fieldset class="choice">
+  <legend class="sub">Transport</legend>
+  <label><input type="radio" name="transport" value="tcp" required{{ ' checked' if settings.transport == 'tcp' }}> TCP (each message framed by its length, RFC 6587)</label>
+  <label><input type="radio" name="transport" value="udp" required{{ ' checked' if settings.transport == 'udp' }}> UDP</label>
+</fieldset>
+<p class="sub">UDP gives no word when a message is lost, and many receivers take only {{ udp_safe // 1024 }} KiB per message{% if max_event > udp_safe %} (the largest event is {{ max_event // 1024 }} KiB){% endif %}. Use TCP when you can.</p>
+<label class="check"><input type="checkbox" name="tls" value="on"{{ ' checked' if settings.tls }}> Use TLS (TCP only)</label>
+<label class="check"><input type="checkbox" name="verify" value="on"{{ ' checked' if settings.verify }}> Check the log server's certificate (and its name)</label>
+<p class="sub">Leave this on: without it, anyone in between could read or change what is sent.</p>
+<label for="f-port">Port</label>
+<input id="f-port" class="input-small" name="port" value="{{ settings.port }}" inputmode="numeric" pattern="[0-9]{0,5}" title="1 to 65535; empty: 514, or 6514 with TLS">
+<p class="sub">Usually 514, or 6514 with TLS. Empty: one of those.</p>
+<label for="f-ca">CA certificate to trust (PEM)</label>
+<textarea id="f-ca" name="ca" rows="6" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----">{{ settings.ca if not has_ca or errors else '' }}</textarea>
+<label for="f-ca-file" class="sub">or a file</label>
+<input id="f-ca-file" class="input-file" type="file" name="ca_file" accept=".pem,.crt,.cer">
+<p class="sub">Only if its certificate isn't signed by a public CA the main server already trusts.{% if has_ca %} One is saved: leave these empty to keep it.{% endif %}</p>
+{%- if has_ca %}<label class="check"><input type="checkbox" name="remove_ca" value="on"> Remove the saved CA certificate</label>{% endif %}

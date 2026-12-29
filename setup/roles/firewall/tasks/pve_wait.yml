@@ -1,0 +1,62 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Wait for a Proxmox task to finish; stop if it didn't end OK.
+# In: pve_upid.
+
+- name: Wait for the Proxmox task to finish (uri)
+  ansible.builtin.uri:
+    url: "{{ fw_pve_url }}/nodes/{{ fw_pve.PVE_NODE }}/tasks/{{ pve_upid | urlencode }}/status"
+    headers:
+      Authorization: "PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"
+    ca_path: "{{ fw_pve_ca }}"
+    validate_certs: true
+    timeout: 30
+    return_content: true
+  register: fw_task_uri
+  until: (fw_task_uri.json.data.status | default('')) == 'stopped'
+  retries: "{{ (firewall_pve_task_timeout / 2) | int }}"
+  delay: 2
+  no_log: true
+  check_mode: false
+  when: fw_pve_via == 'uri'
+
+- name: Wait for the Proxmox task to finish (curl)
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - --connect-timeout
+      - "10"
+      - -k
+      - --pinnedpubkey
+      - "sha256//{{ fw_pve_pin }}"
+      - -K
+      - "-"
+      - "{{ fw_pve_url }}/nodes/{{ fw_pve.PVE_NODE }}/tasks/{{ pve_upid | urlencode }}/status"
+    stdin: 'header = "Authorization: PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"'
+  register: fw_task_curl
+  until: fw_task_curl.stdout | default('') is search('"status":"stopped"')
+  retries: "{{ (firewall_pve_task_timeout / 2) | int }}"
+  delay: 2
+  changed_when: false
+  no_log: true
+  check_mode: false
+  when: fw_pve_via == 'curl'
+
+- name: Read how the task ended
+  ansible.builtin.set_fact:
+    fw_task_exit: "{{ (fw_task_uri.json.data.exitstatus | default('')) if fw_pve_via == 'uri'
+      else ((fw_task_curl.stdout | from_json).data.exitstatus | default('')) }}"
+
+- name: "Proxmox task ended with warnings"
+  ansible.builtin.debug:
+    msg: "Proxmox task ended with {{ fw_task_exit | lower }} ({{ pve_upid }}). Its log is in Proxmox (the node's Tasks list)."
+  changed_when: true
+  when: fw_task_exit is match('^WARNINGS')
+
+- name: Stop if the Proxmox task failed
+  ansible.builtin.fail:
+    msg: "Proxmox task failed: {{ fw_task_exit | default('no answer', true) }} ({{ pve_upid }}). Its log is in Proxmox (the node's Tasks list)."
+  when: not (fw_task_exit == 'OK' or fw_task_exit is match('^WARNINGS'))

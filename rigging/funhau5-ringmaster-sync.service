@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5 (Rollout): the operator's Proxmox login takes its password from the main server.
+[Unit]
+Description=Funhau5: take ringmaster's password from the main server
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/funhau5-ringmaster-sync

@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# The resolver's own firewall (the real one is the firewall VM): DNS in from
+# zone 2 only, SSH in from the main server only, nothing forwarded.
+
+flush ruleset
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+        ip saddr {{ resolver_clients }} ip daddr {{ resolver_address }} udp dport 53 accept
+        ip saddr {{ resolver_clients }} ip daddr {{ resolver_address }} tcp dport 53 accept
+        ip saddr {{ resolver_admin }} ip daddr {{ resolver_address }} tcp dport 22 accept
+        ip saddr {{ resolver_admin }} icmp type echo-request accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}

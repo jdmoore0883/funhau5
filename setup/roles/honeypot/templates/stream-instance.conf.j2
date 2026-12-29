@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+[Service]
+Environment=FUNHAU5_HOST={{ hp_addr }} FUNHAU5_PORT={{ hp_manifest.ssh_port | default(22) | int }}
+Environment=FUNHAU5_INDEX={{ item }} FUNHAU5_DIR={{ hp_logs_path }} FUNHAU5_USER={{ honeypot_stream_user }}
+LoadCredential=stream-key:{{ honeypot_state_dir }}/{{ hp_logs_segment }}/stream-key
+LoadCredential=known_hosts:{{ honeypot_state_dir }}/{{ hp_logs_segment }}/known_hosts
+ReadWritePaths={{ hp_logs_path }}/raw/{{ item }} {{ hp_logs_path }}/stream

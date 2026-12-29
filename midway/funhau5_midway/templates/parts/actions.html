@@ -1,0 +1,52 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A honeypot's actions (install, enable, disable, reset, rebuild, delete and
+    purge), as its row offers them: on the front page and on the honeypot's own
+    page. Those that ask first do it in the page's popup (parts/prompt.html). #}
+{%- from "parts/prompt.html" import prompt with context %}
+{%- macro honeypot_actions(row, data) %}
+<div class="row-actions">
+{%- if 'create' in row.actions %}
+<form method="post" action="{{ url_for('main.honeypot_action', module=row.module, action='create') }}" class="inline-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <label class="visually-hidden" for="name-{{ row.module }}">Name in Proxmox</label>
+  <input class="input-small" id="name-{{ row.module }}" hx-preserve="true" name="name" value="{{ row.default_name }}" pattern="[a-z][a-z0-9\-]{0,62}" maxlength="63" required data-name-rule title="Its name in Proxmox: lower case only (a-z, 0-9 and -), no capital letters, starting with a letter">
+  {%- if data.slots_full %}<button class="button" type="submit" disabled title="Every honeypot slot is in use">Install</button>
+  {%- elif row.install_blocked %}<button class="button" type="submit" disabled title="{{ row.install_blocked }} See its page.">Install</button>
+  {%- else %}<button class="button" type="submit" title="Build it with its settings (its page) and set it up, left stopped until you enable it{{ '; it carries on in its kept logs' if row.kept }}">Install</button>{% endif %}
+</form>
+{%- endif %}
+{%- for a in ['enable', 'disable'] if a in row.actions %}
+<form method="post" action="{{ url_for('main.honeypot_action', module=row.module, action=a) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <button class="button" type="submit" title="{{ 'Start it, check it, then forward its ports on WAN 2' if a == 'enable' else 'Take its forwards back, then stop it' }}">{{ a | capitalize }}</button>
+</form>
+{%- endfor %}
+{%- if 'reset' in row.actions %}
+{%- call prompt("Reset", "Reset " ~ row.name ~ "?", url_for('main.honeypot_action', module=row.module, action='reset'), "Yes, reset", hint="Put it back as it was when it was built, from its clean backup") %}
+<p class="sub">Reset {{ row.name }} to its clean backup? Everything in its guest now is wiped, including whatever an intruder left there. Its logs on the main server are kept. It is taken off WAN 2 while it is restored, then {{ 'enabled again' if row.enabled else 'left stopped' }}.</p>
+{%- endcall %}
+{%- endif %}
+{%- if 'rebuild' in row.actions %}
+{%- if row.rebuild_blocked %}<button class="button button-quiet" type="button" disabled title="{{ row.rebuild_blocked }} See its page.">Rebuild</button>
+{%- else %}
+{%- call prompt("Rebuild", "Rebuild " ~ row.name ~ "?", url_for('main.honeypot_action', module=row.module, action='rebuild'), "Yes, rebuild", hint="A fresh guest from its module as it is now, with its settings") %}
+<p class="sub">Rebuild {{ row.name }}? Its guest is deleted and built again from its module as it is now, with its saved settings, on the same segment ({{ row.segment }}), and makes a new clean backup. Its logs are kept and carry on. It is off WAN 2 while it is built (this takes a while), then {{ 'enabled again' if row.enabled else 'left stopped' }}.</p>
+{%- endcall %}
+{%- endif %}
+{%- endif %}
+{%- if 'delete' in row.actions %}
+{%- call prompt("Delete", "Delete " ~ row.name ~ "?", url_for('main.honeypot_action', module=row.module, action='delete'), "Yes, delete") %}
+<p class="sub">Delete {{ row.name }}? Its guest and its clean backup go; its segment is kept as a spare. Its logs are kept, read-only, until their retention ends (delete them on their Logs page, or purge). Installing it again carries on in them. Its settings stay.</p>
+{%- endcall %}
+{%- endif %}
+{%- if 'purge' in row.actions %}
+{%- call prompt("Purge", "Purge " ~ row.name ~ "?", url_for('main.honeypot_action', module=row.module, action='purge'), "Yes, purge everything") %}
+<p class="sub">Purge {{ row.name }}? Everything goes: {% if row.installed %}its guest, its clean backup and its segment, {% endif %}all its logs, kept ones too, and its saved settings{% if row.catalogue %}; this module's files are removed too (add it again from the catalogue){% elif row.uploaded %}; this uploaded module is removed too (upload it again to get it back){% else %} (back to the module's own){% endif %}. This can't be undone.</p>
+<label class="sub" for="purge-{{ row.module }}">Type its name, <strong>{{ row.name }}</strong>, to confirm:</label>
+<input class="input-small" id="purge-{{ row.module }}" name="confirm" required pattern="{{ row.name }}" autocomplete="off" spellcheck="false" title="Its name: {{ row.name }}">
+{%- endcall %}
+{%- endif %}
+{%- if not row.actions and not row.job %}<span class="muted">–</span>{% endif %}
+</div>
+{%- endmacro %}

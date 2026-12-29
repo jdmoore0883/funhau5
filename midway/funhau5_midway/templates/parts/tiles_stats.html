@@ -1,0 +1,18 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A device's figures now, and its last 24 hours if it keeps logs. #}
+<div class="host-strip panel" aria-label="Figures">
+  <div class="tile"><div class="tile-label">CPU</div><div class="tile-value num">{{ row.cpu | percent }}</div></div>
+  <div class="tile"><div class="tile-label">RAM</div><div class="tile-value num">{{ memory(row.mem_used, row.mem_total) }}</div></div>
+  {%- if row.disk %}
+  <div class="tile"><div class="tile-label">Disk</div><div class="tile-value num">{{ size(row.disk.used, row.disk.total) }}</div></div>
+  {%- endif %}
+  {%- if row.main and data.logs_disk %}
+  <div class="tile"><div class="tile-label">Log disk</div><div class="tile-value num">{{ size(data.logs_disk.used, data.logs_disk.total) }}</div></div>
+  {%- endif %}
+  <div class="tile"><div class="tile-label">Uptime</div><div class="tile-value num">{{ row.uptime | duration }}</div></div>
+  {%- if summary %}
+  <div class="tile"><div class="tile-label">{{ 'Lookups' if dev.dns else 'Hits' }} (24 h)</div><div class="tile-value num">{{ '{:,}'.format(summary.hits_24h | default(0) | int) }}</div></div>
+  <div class="tile"><div class="tile-label">{{ 'Honeypots' if dev.dns else 'Sources' }} (24 h)</div><div class="tile-value num">{{ '{:,}'.format(summary.sources_24h | default(0) | int) }}</div></div>
+  {%- endif %}
+</div>

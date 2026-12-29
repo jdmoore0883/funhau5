@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the Midway over HTTPS (managed by Stage 2; changes are overwritten).
+# The main server's own certificate (base section). No IPv6 for now.
+
+# Port 80 (WAN 1 forwards it, T-094) only sends browsers to HTTPS, to the
+# address they asked for. No HSTS: the certificate is self-signed, and HSTS
+# would stop browsers letting the user past its warning.
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl default_server;
+    http2 on;
+    server_name _;
+    server_tokens off;
+
+    ssl_certificate {{ base_cert_file }};
+    ssl_certificate_key {{ base_cert_key }};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:funhau5:1m;
+
+    client_max_body_size 64k;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    # Overwritten, never appended: the Midway trusts exactly one hop.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 60s;
+
+    location / {
+        proxy_pass http://unix:{{ midway_socket }};
+    }
+
+    # Module packages: the one page that takes more than a form.
+    location = /modules/upload {
+        client_max_body_size {{ midway_upload_max }};
+        proxy_pass http://unix:{{ midway_socket }};
+    }
+}

@@ -1,0 +1,21 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{%- set live = job.state in ('queued', 'running') %}
+<div class="panel"{% if live %} hx-get="{{ url_for('main.job_part', job_id=job.id) }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <dl class="facts">
+    <dt>State</dt><dd><span class="pill pill-{{ job.state }}">{{ job.state }}</span></dd>
+    <dt>Message</dt><dd>{{ job.message or '' }}</dd>
+    <dt>Asked for</dt><dd class="num">{{ job.created | clock }} by {{ job.requested_by }}</dd>
+    <dt>Started</dt><dd class="num">{{ job.started | clock }}</dd>
+    <dt>Finished</dt><dd class="num">{{ job.finished | clock }}</dd>
+    <dt>Log</dt><dd><a href="{{ url_for('main.job_log', job_id=job.id) }}" download>funhau5-job-{{ job.id }}-{{ job.kind }}.log</a>{% if live %} <span class="muted">(so far)</span>{% endif %}</dd>
+  </dl>
+  <h2 class="subheading">Events</h2>
+  <ol class="events">
+    {%- for e in events %}
+    <li class="event event-{{ e.type }}"><span class="num">{{ e.at | clock }}</span> {% if e.type in ('error', 'note') %}<span class="event-tag">{{ e.type }}</span> {% endif %}<span>{{ e.message }}</span></li>
+    {%- else %}
+    <li class="muted">None yet.</li>
+    {%- endfor %}
+  </ol>
+</div>

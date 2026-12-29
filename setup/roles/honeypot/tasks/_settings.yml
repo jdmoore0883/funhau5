@@ -1,0 +1,54 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The operator's settings for a new honeypot (the Midway's details page,
+# T-079), checked against its module's manifest before anything is made.
+# In: hp_manifest, hp_cores, hp_memory, hp_disk_gb, honeypot_ports.
+# Out: hp_ports, every forward of the module: [{name, port, outside}], port
+# the guest's (the module's), outside its port on WAN 2 (0: off).
+
+- name: Check the guest's resources
+  ansible.builtin.assert:
+    that:
+      - hp_cores | int >= 1 and hp_cores | int <= 64
+      - hp_memory | int >= 64 and hp_memory | int <= 262144
+      - hp_disk_gb | int >= hp_manifest.guest.disk_gb | int and hp_disk_gb | int <= 4096
+    fail_msg: >-
+      The settings don't fit: cores 1 to 64, memory 64 MB or more, and a disk of at least
+      the module's {{ hp_manifest.guest.disk_gb }} GB.
+    quiet: true
+
+- name: Check the forwards' ports
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - item.port | default('') | string is match('^[0-9]{1,5}$')
+      - item.outside | default('') | string is match('^[0-9]{1,5}$')
+      - item.port | int in hp_manifest.forwards | default([], true) | map(attribute='port') | map('int') | list
+      - item.outside | int <= 65535
+    fail_msg: >-
+      Each port setting names one of the module's forwards (port) and its port on WAN 2
+      (outside, 1 to 65535, or 0 for off): {{ item | to_json | truncate(100) }}
+    quiet: true
+  loop: "{{ honeypot_ports | default([]) }}"
+  loop_control:
+    label: "{{ item.port | default('?') }}"
+
+- name: Every forward with its port on WAN 2
+  ansible.builtin.set_fact:
+    hp_ports: >-
+      {%- set given = dict(honeypot_ports | default([]) | map(attribute='port') | map('int')
+        | zip(honeypot_ports | default([]) | map(attribute='outside') | map('int'))) -%}
+      {%- set ns = namespace(l=[]) -%}
+      {%- for f in hp_manifest.forwards | default([], true) -%}
+      {%- set ns.l = ns.l + [{'name': f.name, 'port': f.port | int, 'outside': given.get(f.port | int, f.port | int)}] -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Stop if two forwards share a port on WAN 2
+  ansible.builtin.fail:
+    msg: "Two of its forwards have the same port on WAN 2. Give each its own."
+  when: >-
+    hp_ports | map(attribute='outside') | select('gt', 0) | list | length
+    != hp_ports | map(attribute='outside') | select('gt', 0) | unique | list | length

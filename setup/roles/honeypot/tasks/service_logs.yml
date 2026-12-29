@@ -1,0 +1,125 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The log folder and streams of a service Stage 2 builds (the DNS resolver),
+# from its manifest, the same as a honeypot's. Unlike a honeypot's, its
+# streams also start at boot and stay on. Running it again changes nothing:
+# the folder, its retention (the Midway may have changed it) and the stream's
+# position are kept. If the guest was made anew, the old one's logs are
+# marked kept (they age out) and a new folder is made.
+# The stream key is in <honeypot_state_dir>/<segment>/ already.
+# In:  hp_logs_segment, hp_vmid, hp_name, hp_addr, hp_host_key, hp_manifest,
+#      honeypot_module (the service's name).
+# Out: hp_logs_path ("" if there is no log disk yet).
+
+- name: Pin its SSH host key for the stream
+  ansible.builtin.copy:
+    dest: "{{ honeypot_state_dir }}/{{ hp_logs_segment }}/known_hosts"
+    content: "guest {{ hp_host_key }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  register: hp_service_host
+
+- name: Keep the stream key's SSH command
+  ansible.builtin.set_fact:
+    hp_service_ssh: >-
+      {{ ['ssh', '-F', '/dev/null', '-T', '-n', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+      '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=guest', '-o', 'ConnectTimeout=10',
+      '-o', 'UserKnownHostsFile=' ~ honeypot_state_dir ~ '/' ~ hp_logs_segment ~ '/known_hosts',
+      '-i', honeypot_state_dir ~ '/' ~ hp_logs_segment ~ '/stream-key',
+      '-p', hp_manifest.ssh_port | default(22) | string, honeypot_stream_user ~ '@' ~ hp_addr] }}
+
+- name: Check the log stream's key
+  ansible.builtin.command:
+    argv: "{{ hp_service_ssh + ['check'] }}"
+  register: hp_service_check
+  changed_when: false
+  failed_when: hp_service_check.rc != 0 or hp_service_check.stdout | trim != 'ok ' ~ (hp_manifest.logs | length)
+
+- name: Check that the stream key can't run anything else
+  ansible.builtin.command:
+    argv: "{{ hp_service_ssh + ['id'] }}"
+  register: hp_service_other
+  changed_when: false
+  failed_when: hp_service_other.rc == 0 or hp_service_other.stdout | length > 0
+
+- name: Look for the log disk
+  ansible.builtin.command:
+    argv: [findmnt, -n, -o, "FSTYPE,OPTIONS", --mountpoint, "{{ honeypot_logs_dir }}"]
+  register: hp_service_mount
+  changed_when: false
+  failed_when: false
+
+- name: No log folder yet
+  ansible.builtin.set_fact:
+    hp_logs_path: ""
+
+- name: Say so if there is none
+  ansible.builtin.debug:
+    msg: >-
+      No log disk on {{ honeypot_logs_dir }} yet: {{ hp_name }}'s log isn't streamed.
+      Run the logs section (sudo funhau5-setup logs), then rebuild the honeypot.
+  when: hp_service_mount.rc != 0 or hp_service_mount.stdout is not search('^xfs .*prjquota')
+
+- name: Its folder and streams
+  when: hp_service_mount.rc == 0 and hp_service_mount.stdout is search('^xfs .*prjquota')
+  block:
+    - name: Find its log folder
+      ansible.builtin.include_tasks: _logs_find.yml
+
+    - name: Keep an earlier guest's logs (the parser ages them out)
+      ansible.builtin.copy:
+        dest: "{{ item.item.path }}/owner.json"
+        owner: root
+        group: root
+        mode: "0644"
+        content: >-
+          {{ item.content | b64decode | from_json
+          | combine({'state': 'kept', 'deleted': now().timestamp() | int}) | to_nice_json }}
+      loop: "{{ hp_logs_owners.results | selectattr('content', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.path | basename }}"
+      when: >-
+        (item.content | b64decode | from_json).state | default('') == 'live'
+        and (item.content | b64decode | from_json).vmid | default('') | string != hp_vmid | string
+
+    - name: Make one
+      ansible.builtin.include_tasks: _logs.yml
+      when: hp_logs_path | length == 0
+
+    - name: The manifest's formats (they may have changed)
+      ansible.builtin.copy:
+        dest: "{{ hp_logs_path }}/format.json"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ hp_manifest.logs | to_nice_json }}"
+
+    - name: Add each stream's settings folder
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ range(hp_manifest.logs | length) | list }}"
+
+    - name: Write each stream's settings
+      ansible.builtin.template:
+        src: stream-instance.conf.j2
+        dest: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service.d/instance.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ range(hp_manifest.logs | length) | list }}"
+      register: hp_service_units
+
+    - name: Start its streams, now and at boot
+      ansible.builtin.systemd_service:
+        name: "{{ honeypot_logs_unit }}@{{ hp_logs_segment }}-{{ item }}.service"
+        enabled: true
+        state: "{{ 'restarted' if (hp_service_units.changed or hp_service_host.changed) else 'started' }}"
+        daemon_reload: "{{ hp_service_units.changed }}"
+      loop: "{{ range(hp_manifest.logs | length) | list }}"

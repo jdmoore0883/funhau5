@@ -1,0 +1,71 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Upload one file the module's build listed (fw_file: name, content, attach,
+# sha512, secret), checked first. Its name on Proxmox:
+# funhau5-<firewall name>-<file name>. Adds its volume to fw_uploaded.
+
+- name: "Look at {{ fw_file.name }}"
+  ansible.builtin.stat:
+    path: "{{ fw_out_dir }}/{{ fw_file.name }}"
+    checksum_algorithm: sha512
+    follow: false
+  register: fw_file_stat
+
+- name: "Stop if {{ fw_file.name }} isn't what the build listed"
+  ansible.builtin.fail:
+    msg: "The firewall module's build listed {{ fw_file.name }}, but it is missing, not a plain file, or its SHA-512 differs."
+  when: >-
+    not fw_file_stat.stat.exists or not fw_file_stat.stat.isreg or fw_file_stat.stat.islnk
+    or fw_file_stat.stat.checksum != fw_file.sha512
+
+- name: Name it for Proxmox
+  ansible.builtin.set_fact:
+    fw_vol_name: "funhau5-{{ firewall_name }}-{{ fw_file.name }}"
+
+- name: Add a folder for the upload
+  ansible.builtin.file:
+    path: "{{ fw_tmp }}/upload"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: "Copy {{ fw_file.name }} as {{ fw_vol_name }}"
+  ansible.builtin.copy:
+    src: "{{ fw_out_dir }}/{{ fw_file.name }}"
+    dest: "{{ fw_tmp }}/upload/{{ fw_vol_name }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: List local:{{ fw_file.content }}/ on Proxmox
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content?content={{ fw_file.content }}"
+
+- name: Delete an old copy left by an earlier run
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: DELETE
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content/{{ ('local:' ~ fw_file.content ~ '/' ~ fw_vol_name) | urlencode }}"
+  when: ('local:' ~ fw_file.content ~ '/' ~ fw_vol_name) in (pve_data | map(attribute='volid') | list)
+
+- name: "Upload {{ fw_vol_name }}"
+  ansible.builtin.include_tasks: pve_upload.yml
+  vars:
+    up_content: "{{ fw_file.content }}"
+    up_file: "{{ fw_tmp }}/upload/{{ fw_vol_name }}"
+    up_sha512: "{{ fw_file.sha512 }}"
+
+- name: Remember the upload
+  ansible.builtin.set_fact:
+    fw_uploaded: "{{ fw_uploaded | default([]) + ['local:' ~ fw_file.content ~ '/' ~ fw_vol_name] }}"
+
+- name: "Delete the copy here"
+  ansible.builtin.file:
+    path: "{{ fw_tmp }}/upload/{{ fw_vol_name }}"
+    state: absent

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: one request to the root runner, started by funhau5-run.socket with
+# the connection as stdin and stdout.
+[Unit]
+Description=Funhau5 root runner (one request)
+# Failed requests don't stay behind as failed units ([Unit], not [Service]).
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart={{ midway_runner }} --socket
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Not sandboxed: this is the runner's own unit so that root's work isn't held
+# by the Midway's limits (real jobs reach Proxmox, the firewall module and
+# Ansible). What it may do is the runner's fixed list of actions.

@@ -1,0 +1,23 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+    Each service's shell holds its log open, so the files are moved, new ones
+    made, and the services restarted (a test running then is cut short). No
+    copytruncate: the log stream needs the file moved, not truncated. The
+    newest old file stays uncompressed (delaycompress) so the log stream can
+    finish it. -#}
+
+{{ ipf_logs | join(' ') }} {
+	weekly
+	rotate {{ ipf_log_weeks }}
+	compress
+	delaycompress
+	missingok
+	notifempty
+	create 0640 {{ ipf_user }} {{ ipf_user }}
+	su {{ ipf_user }} {{ ipf_user }}
+	sharedscripts
+	postrotate
+		systemctl try-restart {{ ipf_servers | map(attribute='name') | join(' ') }}
+	endscript
+}

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdmoore0883
+// Funhau5: no colord authentication pop-ups in the RDP session.
+polkit.addRule(function (action, subject) {
+  if (action.id.indexOf("org.freedesktop.color-manager.") === 0 &&
+      subject.user === "{{ funhau5_operator }}") {
+    return polkit.Result.YES;
+  }
+});

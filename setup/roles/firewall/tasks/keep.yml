@@ -1,0 +1,41 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall VM is already there: keep it. Its API key must be here too;
+# if it was stopped, start it.
+
+- name: Look for the firewall's API key
+  ansible.builtin.stat:
+    path: "{{ firewall_api_file }}"
+  register: fw_api_stat
+
+- name: Stop if the API key is missing
+  ansible.builtin.fail:
+    msg: >-
+      The firewall VM {{ fw_vmid }} ({{ firewall_name }}) is there, but its API key
+      ({{ firewall_api_file }}) isn't. Remove the VM in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: not fw_api_stat.stat.exists
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Keep its config
+  ansible.builtin.set_fact:
+    fw_vm_cfg: "{{ pve_data }}"
+
+- name: Start the firewall VM (it was stopped)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/status/start"
+  when: fw_vm_status != 'running'
+
+- name: "Started the firewall VM"
+  ansible.builtin.debug:
+    msg: "The firewall VM {{ fw_vmid }} was {{ fw_vm_status }}; started it."
+  changed_when: true
+  when: fw_vm_status != 'running'

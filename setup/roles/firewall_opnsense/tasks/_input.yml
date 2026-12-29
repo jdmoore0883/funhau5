@@ -1,0 +1,52 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): check the core's input and read the API key
+# file. Sets opn_in, opn_out, opn_api, opn_uplink (the firewall's own way
+# out: the transit link to the gatekeeper), opn_mgmt (a management segment,
+# or none: there is none since T-071) and opn_hp_uplink (the honeypots' WAN,
+# or none).
+
+- name: Check the core's input
+  ansible.builtin.assert:
+    that:
+      - funhau5_input is mapping
+      - funhau5_input.api.key_file is defined
+      - funhau5_input.api.certificate_file is defined
+      - funhau5_input.segments | selectattr('role', 'equalto', 'management') | list | length <= 1
+      - funhau5_input.segments | selectattr('role', 'equalto', 'uplink') | list | length == 1
+    fail_msg: The core's input for this entry point is incomplete.
+    quiet: true
+
+- name: Keep the folders and segments
+  ansible.builtin.set_fact:
+    opn_in: "{{ funhau5_handover }}/in"
+    opn_out: "{{ funhau5_handover }}/out"
+    opn_mgmt: "{{ funhau5_input.segments | selectattr('role', 'equalto', 'management') | first | default(none) }}"
+    opn_uplink: "{{ funhau5_input.segments | selectattr('role', 'equalto', 'uplink') | first }}"
+    opn_hp_uplink: "{{ funhau5_input.segments | selectattr('role', 'equalto', 'honeypot_uplink') | first | default(none) }}"
+
+- name: Read the API key file
+  ansible.builtin.slurp:
+    src: "{{ funhau5_input.api.key_file }}"
+  register: opn_api_raw
+  no_log: true
+
+- name: Keep the API key's values
+  ansible.builtin.set_fact:
+    opn_api: >-
+      {{ dict((opn_api_raw.content | b64decode).splitlines()
+      | select('match', '^[A-Z_][A-Z0-9_]*=')
+      | map('regex_findall', '^([A-Z_][A-Z0-9_]*)=(.*)$') | map('first')) }}
+  no_log: true
+
+- name: Check the API key file
+  ansible.builtin.assert:
+    that: opn_api_missing | length == 0
+    fail_msg: "{{ funhau5_input.api.key_file }} is incomplete (missing: {{ opn_api_missing | join(', ') }})."
+    quiet: true
+  vars:
+    opn_api_missing: >-
+      {{ ['FIREWALL_HOST', 'FIREWALL_PORT', 'FIREWALL_PIN', 'FIREWALL_KEY', 'FIREWALL_SECRET']
+      | reject('in', opn_api | dict2items | selectattr('value') | map(attribute='key') | list) | list }}

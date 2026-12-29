@@ -1,0 +1,104 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Disable one honeypot, as root with Stage 1's Proxmox token. Started by
+# honeypot.yml (the Midway's root runner, action honeypot_disable) with
+# honeypot_segment (HP01 ... HP99): removes the "exposed" tag, brings WAN
+# 2's forwards in step (the firewall module's unexpose: its forwards gone),
+# then shuts the guest down. A honeypot that isn't there, or is already
+# disabled, is not an error. reset.yml runs it whole first (disable_settle:
+# a pause before the log streams are stopped; disable_result: false).
+# Out: <honeypot_out>/result.json (unless disable_result is false).
+
+- name: Check the input
+  ansible.builtin.assert:
+    that: honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+    fail_msg: honeypot_segment must be HP01 ... HP99.
+    quiet: true
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_dis_tmp_dir
+
+- name: Disable the honeypot
+  block:
+    - name: Keep it
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_dis_tmp_dir.path }}"
+        hp_vmid: ""
+
+    - name: The firewall
+      ansible.builtin.include_tasks: _firewall.yml
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypot on this segment
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: "Remove the exposed tag from {{ hp_vmid }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_form:
+          tags: "{{ hp_tags | reject('equalto', honeypot_exposed_tag) | join(';') }}"
+      when: hp_on_segment | length == 1 and hp_exposed | bool
+
+    # Always, even if it wasn't tagged: a forward left behind by an earlier
+    # failure is taken back too.
+    - name: Its forwards on WAN 2
+      ansible.builtin.include_tasks: _wan2.yml
+      vars:
+        hp_wan2_entry: unexpose
+      when: hp_on_segment | length == 1
+
+    # reset.yml (disable_settle): nothing new comes in now; let the streams
+    # fetch the last lines before they stop, as the guest is about to be
+    # restored and anything not fetched is lost.
+    - name: Let its log streams catch up
+      ansible.builtin.pause:
+        seconds: "{{ disable_settle }}"
+      when: >-
+        disable_settle | default(0) | int > 0
+        and hp_on_segment | length == 1 and hp_status == 'running'
+
+    # Whatever the guest logged and wasn't streamed yet stays in the guest:
+    # the next enable resumes from there.
+    - name: Stop its log streams
+      ansible.builtin.include_tasks: _streams.yml
+      vars:
+        hp_streams: stop
+        hp_logs_segment: "{{ honeypot_segment | lower }}"
+
+    - name: "Shut the guest {{ hp_vmid }} down"
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: shutdown
+      when: >-
+        disable_stop | default(true) | bool
+        and hp_on_segment | length == 1 and hp_status != 'stopped'
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': honeypot_segment, 'found': hp_on_segment | length == 1,
+          'vmid': (hp_vmid | int) if hp_on_segment | length == 1 else none,
+          'name': hp_name | default('') if hp_on_segment | length == 1 else '',
+          'was_exposed': hp_exposed | default(false) | bool if hp_on_segment | length == 1 else false,
+          'state': 'stopped'} | to_json }}
+      when: disable_result | default(true) | bool
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_dis_tmp_dir.path }}"
+        state: absent

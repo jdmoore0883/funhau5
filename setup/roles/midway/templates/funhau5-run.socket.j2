@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the root runner's socket. Each connection starts one root
+# funhau5-run@ instance (Accept=yes); only the group {{ midway_group }}
+# ({{ midway_web_user }} and {{ midway_worker_user }}) may connect. The runner
+# checks who is calling from the socket itself and what each caller may do.
+[Unit]
+Description=Funhau5 root runner socket
+
+[Socket]
+ListenStream={{ midway_runner_socket }}
+SocketUser=root
+SocketGroup={{ midway_group }}
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

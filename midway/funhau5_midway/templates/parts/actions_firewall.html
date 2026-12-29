@@ -1,0 +1,9 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Check now: the firewall's or the gatekeeper's status (dev.args.which). #}
+<form method="post" action="{{ url_for('main.status_check', which=dev.args.which) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  {%- if row.checking %}<button class="button" type="submit" disabled>Checking…</button>
+  {%- else %}<button class="button" type="submit" title="Ask the {{ dev.args.which }} for its status now">Check now</button>
+  {%- endif %}
+</form>

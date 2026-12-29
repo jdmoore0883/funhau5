@@ -1,0 +1,154 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The run failed and nothing is kept for diagnostics (cleanup.yml decides):
+# undo what this run made, newest first (module-contract.md):
+# the firewall VM and the gatekeeper (only if this run built them), the
+# uploaded first-boot files, the new secrets, this VM's new NIC and the new
+# bridges. Each step that fails
+# is reported and skipped, so the others still run. The image in
+# local:import/ is kept for the next run.
+
+- name: Undo the firewall VM
+  when: fw_created_vmid | default('') != ''
+  block:
+    - name: See whether the firewall VM this run made is running
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_created_vmid }}/status/current"
+
+    - name: Stop the firewall VM this run made
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_created_vmid }}/status/stop"
+      when: pve_data.status | default('') == 'running'
+
+    - name: Delete the firewall VM this run made
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_created_vmid }}?purge=1&destroy-unreferenced-disks=1"
+
+    - name: "Deleted the firewall VM this run made"
+      ansible.builtin.debug:
+        msg: "Deleted the firewall VM {{ fw_created_vmid }} ({{ firewall_name }}), which this run made."
+      changed_when: true
+  rescue:
+    - name: "Couldn't delete the firewall VM"
+      ansible.builtin.debug:
+        msg: "Couldn't delete VM {{ fw_created_vmid }}: {{ ansible_failed_result.msg | default('') }}. Remove it in Proxmox."
+      changed_when: true
+
+- name: Undo the gatekeeper
+  when: gk_created_vmid | default('') != ''
+  block:
+    - name: See whether the gatekeeper this run made is running
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_created_vmid }}/status/current"
+
+    - name: Stop the gatekeeper this run made
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_created_vmid }}/status/stop"
+      when: pve_data.status | default('') == 'running'
+
+    - name: Delete the gatekeeper this run made
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_created_vmid }}?purge=1&destroy-unreferenced-disks=1"
+
+    - name: "Deleted the gatekeeper this run made"
+      ansible.builtin.debug:
+        msg: "Deleted the gatekeeper {{ gk_created_vmid }} ({{ gatekeeper_name }}), which this run made."
+      changed_when: true
+
+  rescue:
+    - name: "Couldn't delete the gatekeeper"
+      ansible.builtin.debug:
+        msg: "Couldn't delete container {{ gk_created_vmid }}: {{ ansible_failed_result.msg | default('') }}. Remove it in Proxmox."
+      changed_when: true
+
+- name: Undo the uploads
+  when: fw_uploaded | default([]) | length > 0
+  block:
+    - name: Delete the uploaded first-boot files
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content/{{ fw_vol | urlencode }}"
+      loop: "{{ fw_uploaded }}"
+      loop_control:
+        loop_var: fw_vol
+  rescue:
+    - name: "Couldn't delete the uploads"
+      ansible.builtin.debug:
+        msg: >-
+          Couldn't delete {{ fw_uploaded | join(', ') }}: {{ ansible_failed_result.msg | default('') }}.
+          Remove them in Proxmox (local, ISO images): they hold secrets.
+      changed_when: true
+
+- name: Delete the secrets this run made
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ fw_created_key_files + ([firewall_browser_cert_dir ~ '/firewall.crt'] if firewall_api_file in fw_created_key_files else [])
+    + ([firewall_browser_cert_dir ~ '/gatekeeper.crt'] if gatekeeper_api_file in fw_created_key_files else []) }}
+  when: fw_created_key_files | default([]) | length > 0
+
+- name: Undo this VM's LAN 1 NIC
+  when: fw_created_nic | default('') != ''
+  block:
+    - name: Remove the LAN 1 settings inside this VM
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ firewall_lan1_networkd }}"
+        - "{{ firewall_lan1_ifupdown }}"
+
+    - name: Remove the NIC this run added
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+        pve_form:
+          delete: "{{ fw_created_nic }}"
+  rescue:
+    - name: "Couldn't remove the NIC"
+      ansible.builtin.debug:
+        msg: "Couldn't remove {{ fw_created_nic }} from this VM: {{ ansible_failed_result.msg | default('') }}."
+      changed_when: true
+
+- name: Undo the bridges
+  when: fw_created_bridges | default([]) | length > 0
+  block:
+    - name: Remove the bridges this run added
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network/{{ fw_bridge }}"
+      loop: "{{ fw_created_bridges }}"
+      loop_control:
+        loop_var: fw_bridge
+
+    - name: Apply the host's network settings
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+  rescue:
+    - name: "Couldn't remove the bridges"
+      ansible.builtin.debug:
+        msg: >-
+          Couldn't remove {{ fw_created_bridges | join(', ') }} from the host:
+          {{ ansible_failed_result.msg | default('') }}.
+      changed_when: true

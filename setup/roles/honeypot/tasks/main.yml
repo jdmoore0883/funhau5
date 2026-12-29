@@ -1,0 +1,80 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Stage 2's part: what honeypot modules need on the main server. The honeypot
+# modules' user (rigger: not in the funhau5 group, no login, no secrets), the
+# runner's playbook for honeypot modules, and the built-in modules, installed
+# root-owned and read-only (module-contract.md). The core's playbook for
+# honeypots (honeypot.yml) is installed with the segment's (segment role).
+# Nothing is created on Proxmox here: honeypots are made on demand.
+
+- name: Add the honeypot modules' group
+  ansible.builtin.group:
+    name: "{{ honeypot_module_user }}"
+    system: true
+
+- name: Add the honeypot modules' user (no login, no home)
+  ansible.builtin.user:
+    name: "{{ honeypot_module_user }}"
+    group: "{{ honeypot_module_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    comment: Funhau5 honeypot module user
+
+- name: Add the honeypot modules' folder
+  ansible.builtin.file:
+    path: "{{ honeypot_modules_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the runner's playbook for honeypot modules
+  ansible.builtin.copy:
+    src: honeypot-run.yml
+    dest: "{{ firewall_base }}/lib/honeypot-run.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the built-in modules (root-owned, read-only to their user)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/roles/{{ item }}/"
+    dest: "{{ honeypot_modules_dir }}/{{ item }}/"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+    directory_mode: "0755"
+  loop: "{{ honeypot_builtin_modules }}"
+
+- name: List the built-in modules' files in the bundle
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/roles/{{ item }}"
+    recurse: true
+    file_type: any
+  loop: "{{ honeypot_builtin_modules }}"
+  register: hp_src
+  check_mode: false
+
+- name: List the installed modules' files
+  ansible.builtin.find:
+    paths: "{{ honeypot_modules_dir }}/{{ item }}"
+    recurse: true
+    file_type: any
+  loop: "{{ honeypot_builtin_modules }}"
+  register: hp_dest
+  check_mode: false
+
+- name: Remove installed files the bundle no longer has
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ hp_dest.results | map(attribute='files') | flatten | map(attribute='path')
+    | map('regex_replace', '^' ~ (honeypot_modules_dir ~ '/') | regex_escape, '')
+    | difference(hp_src.results | map(attribute='files') | flatten | map(attribute='path')
+    | map('regex_replace', '^' ~ (playbook_dir ~ '/roles/') | regex_escape, ''))
+    | map('regex_replace', '^', honeypot_modules_dir ~ '/') | list }}

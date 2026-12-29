@@ -1,0 +1,25 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by set_uplink): save the WAN's static
+# gateway (not applied here; the caller checks the answer).
+# In: opn_gwy_uuid (the one to change, '' to add it), opn_gwy_address,
+#     opn_up_base, opn_up_ident, funhau5_input.segment.
+
+- name: "Save the gateway {{ opn_up_base }}_STATIC ({{ opn_gwy_address }})"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "routing/settings/{{ ('set_gateway/' ~ opn_gwy_uuid) if opn_gwy_uuid != '' else 'add_gateway' }}"
+    opn_method: POST
+    opn_body:
+      gateway_item:
+        disabled: "0"
+        name: "{{ opn_up_base }}_STATIC"
+        descr: "Funhau5: {{ funhau5_input.segment.name | upper }}, static address"
+        interface: "{{ opn_up_ident }}"
+        ipprotocol: inet
+        gateway: "{{ opn_gwy_address }}"
+        defaultgw: "{{ '1' if funhau5_input.segment.role == 'uplink' else '0' }}"
+        priority: "{{ '200' if funhau5_input.segment.role == 'uplink' else '255' }}"
+        monitor_disable: "1"

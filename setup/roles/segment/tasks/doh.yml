@@ -1,0 +1,98 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Bring the list of DNS over HTTPS servers up to date on the firewall, as
+# root. Started by segment.yml (the Midway's root runner, action
+# doh_servers) with segment_doh_addresses, the addresses the Midway
+# downloaded (already checked by the runner). The ones that come with Funhau5
+# (segment_doh_servers) are always added. Every honeypot segment's rules
+# block port 443 to this list (rules.yml), so only the list changes here.
+# Kept in segment_doh_file once the firewall has it, for the next segment or
+# rule change.
+# Out: <segment_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - segment_doh_addresses is sequence and segment_doh_addresses is not string
+      - segment_doh_addresses | length > 0
+      - segment_doh_addresses | reject('match', '^[0-9]{1,3}([.][0-9]{1,3}){3}$') | list | length == 0
+    fail_msg: segment_doh_addresses must be a list of IPv4 addresses.
+    quiet: true
+
+- name: Look for the firewall section's record
+  ansible.builtin.stat:
+    path: "{{ firewall_core_file }}"
+  register: sg_core_stat
+
+- name: Stop if the firewall section hasn't run
+  ansible.builtin.fail:
+    msg: "The firewall isn't set up yet ({{ firewall_core_file }} is missing). Finish setup first (the Midway's Setup page)."
+  when: not sg_core_stat.stat.exists
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ firewall_core_file }}"
+  register: sg_core_raw
+
+- name: Keep the firewall module and its input
+  ansible.builtin.set_fact:
+    fw_check_input: "{{ (sg_core_raw.content | b64decode | from_json).input }}"
+    sg_fw_module: "{{ (sg_core_raw.content | b64decode | from_json).module }}"
+
+- name: Read the firewall module's manifest
+  ansible.builtin.include_vars:
+    file: "{{ firewall_modules_dir }}/{{ sg_fw_module }}/manifest.yml"
+    name: fw_manifest
+
+- name: Stop if the firewall module can't do this yet
+  ansible.builtin.fail:
+    msg: >-
+      The firewall module {{ sg_fw_module }} lacks update_lists.
+      Run the firewall section first, to update it (sudo funhau5-setup firewall).
+  when: "'update_lists' not in fw_manifest.entry_points | default([])"
+
+- name: The whole list
+  ansible.builtin.set_fact:
+    sg_doh_all: "{{ (segment_doh_addresses + segment_doh_servers) | unique | sort | list }}"
+
+- name: Add a temporary folder (root only)
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-segment.
+  register: sg_tmp_dir
+
+- name: On the firewall
+  block:
+    - name: Keep the folder (the firewall section's tasks use it too)
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ sg_tmp_dir.path }}"
+
+    - name: Ask the module to update the list
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: module_call.yml
+        mc_entry: update_lists
+        mc_input: "{{ fw_check_input | combine({'lists': {'doh_servers': sg_doh_all}}) }}"
+
+    - name: Keep the list
+      ansible.builtin.copy:
+        dest: "{{ segment_doh_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ {'addresses': sg_doh_all} | to_json }}"
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ segment_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'count': sg_doh_all | length, 'changed': fw_results.changed | default(false) | bool} | to_json }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ sg_tmp_dir.path }}"
+        state: absent

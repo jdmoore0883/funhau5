@@ -1,0 +1,27 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project. -#}
+
+[Unit]
+Description=Network services
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+ExecStart={{ ps_binary }} -i 0.0.0.0 -p {{ ps_port }} -s {{ ps_data_dir }}/signatures -l {{ ps_log_file }} -d
+User={{ ps_user }}
+Group={{ ps_user }}
+Restart=on-failure
+RestartSec=5
+LimitNOFILE={{ ps_nofile }}
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ ps_log_dir }}
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

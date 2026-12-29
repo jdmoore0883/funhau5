@@ -1,0 +1,89 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Tell the DNS resolver which honeypots get its replies: those with internet
+# access (tagged "internet" in Proxmox, the record). Every other honeypot's
+# queries are still looked up and logged, but the reply is dropped. The whole
+# list is written each time, so nothing old stays on it, and the resolver
+# reads it again without a restart.
+# In:  fw_pve (proxmox.yml); hp_dns_also, hp_dns_without (optional: segments,
+#      e.g. [hp04], on or off the list whatever their tag says);
+#      hp_dns_core_file (optional: the resolver's record).
+# Out: hp_dns_addresses; hp_guests and hp_names (_find.yml), read again.
+
+- name: Read the resolver's record
+  ansible.builtin.slurp:
+    src: "{{ hp_dns_core_file | default(segment_resolver_core_file) }}"
+  register: hp_dns_core_raw
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_dns_core: "{{ hp_dns_core_raw.content | b64decode | from_json }}"
+
+- name: Stop if it is from an older Stage 2
+  ansible.builtin.fail:
+    msg: >-
+      The DNS resolver was set up by an older Stage 2, without a list of honeypots that get
+      replies. Run the resolver section again (sudo funhau5-setup resolver).
+  when: hp_dns_core.allow_list | default('') is not match('^/[A-Za-z0-9._/-]+$')
+
+- name: The honeypots there
+  ansible.builtin.include_tasks: _find.yml
+
+- name: The addresses that get replies
+  ansible.builtin.set_fact:
+    hp_dns_addresses: >-
+      {%- set ns = namespace(segs=hp_dns_also | default([]), out=[]) -%}
+      {%- for g in hp_guests -%}
+      {%- set tags = g.tags.split(';') | map('trim') | list -%}
+      {%- if honeypot_internet_tag in tags -%}
+      {%- set ns.segs = ns.segs + (tags | select('match', '^hp[0-9]{2}$') | list) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for seg in ns.segs | unique | sort if seg not in hp_dns_without | default([]) -%}
+      {%- set off = (seg[2:] | int - 1) * 4 -%}
+      {%- set ns.out = ns.out + [(segment_zone_base.split('.'))[:2] | join('.') ~ '.' ~ (off // 256) ~ '.' ~ (off % 256 + 2)] -%}
+      {%- endfor -%}
+      {{ ns.out }}
+
+# Written beside the list, then moved over it: the resolver never reads half
+# a list. Its answer says how many addresses it read.
+- name: Write the list on the resolver and have it read again
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -i
+      - "{{ hp_dns_core.key_file }}"
+      - -o
+      - UserKnownHostsFile={{ hp_dns_core.known_hosts }}
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - IdentitiesOnly=yes
+      - -o
+      - BatchMode=yes
+      - -o
+      - ConnectTimeout=10
+      - "{{ hp_dns_core.user }}@{{ hp_dns_core.address }}"
+      - >-
+        sudo -n sh -c 'umask 027 && cat > {{ hp_dns_core.allow_list }}.new
+        && chgrp _dnsdist {{ hp_dns_core.allow_list }}.new
+        && mv {{ hp_dns_core.allow_list }}.new {{ hp_dns_core.allow_list }}
+        && dnsdist -c -e "reloadAllowList()"'
+    stdin: |
+      # Written by Funhau5: the honeypots with internet access, one address per
+      # line. Every other honeypot's DNS replies are dropped.
+      {{ hp_dns_addresses | join('\n') }}
+  register: hp_dns_set
+  changed_when: true
+  failed_when: false
+
+- name: Stop if the resolver didn't take it
+  ansible.builtin.fail:
+    msg: >-
+      The DNS resolver didn't take the list of honeypots that get replies:
+      {{ (hp_dns_set.stderr | default('') ~ ' ' ~ hp_dns_set.stdout | default('')) | trim | truncate(300) }}
+  when: >-
+    hp_dns_set.rc != 0
+    or ('allowed: ' ~ hp_dns_addresses | length) not in (hp_dns_set.stdout_lines | map('trim') | list)

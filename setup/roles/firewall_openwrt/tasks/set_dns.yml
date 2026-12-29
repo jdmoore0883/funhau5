@@ -1,0 +1,21 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_dns: the router resolves names for the segments in
+# dns.serve (never the uplink), forwarding to dns.servers, or, when that is
+# empty, to the servers the uplink got by DHCP. Applied with rollback.
+# Results: changed, detail.
+# The work is done by files/openwrt-uci.py (its docstring says how); this
+# writes its answer as the results file (module-contract.md).
+
+- name: "Run set_dns"
+  ansible.builtin.include_tasks: _run.yml
+  vars:
+    ow_entry: set_dns
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ ow_out }}/results.yml"
+    mode: "0600"
+    content: "{{ ow_result | to_nice_yaml(indent=2) }}"

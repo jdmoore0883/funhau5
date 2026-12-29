@@ -1,0 +1,32 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Polls itself: every second while a job runs, every 5 seconds when idle. #}
+{%- set others = queued - (0 if job and job.state == 'running' else 1) %}
+<div hx-get="{{ url_for('main.jobbar') }}" hx-trigger="every {{ '1s' if job else '5s' }}" hx-swap="outerHTML">
+  {%- if setup_info and not setup_info.complete %}
+  <section class="panel jobbar" aria-label="Setup" aria-live="polite">
+    <span class="jobbar-label">{{ 'Setup stopped' if setup_info.failed else 'Setting up' }}</span>
+    <span class="jobbar-name">{{ setup_info.name }}</span>
+    <span class="muted">Section {{ setup_info.done + 1 }} of {{ setup_info.total }}
+      {%- if setup_info.failed %}: it needs you{% elif setup_info.current.state == 'waiting' and setup_info.current.attempts %}: trying again soon{% endif %}</span>
+    <progress class="progress" max="{{ setup_info.total }}" value="{{ setup_info.done }}">{{ setup_info.done }} of {{ setup_info.total }}</progress>
+    <a href="{{ url_for('main.setup_page') }}">Setup page</a>
+  </section>
+  {%- endif %}
+  {%- if job %}
+  <section class="panel jobbar" aria-label="Running job" aria-live="polite">
+    <span class="jobbar-label">{{ 'Job running' if job.state == 'running' else 'Job waiting' }}</span>
+    <span class="jobbar-name">#{{ job.id }} {{ job.kind }}</span>
+    <span class="muted">
+      {%- if job.step and job.steps %}Step {{ job.step }} of {{ job.steps }}: {% endif %}{{ job.message or 'Waiting for the job worker' }}
+      {%- if others > 0 %} · {{ others }} more waiting{% endif %}
+    </span>
+    {%- if job.step and job.steps %}
+    <progress class="progress" max="{{ job.steps }}" value="{{ job.step }}">{{ job.step }} of {{ job.steps }}</progress>
+    {%- else %}
+    <progress class="progress"></progress>
+    {%- endif %}
+    <a href="{{ url_for('main.job_detail', job_id=job.id) }}">Details</a>
+  </section>
+  {%- endif %}
+</div>

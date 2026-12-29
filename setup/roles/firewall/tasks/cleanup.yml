@@ -1,0 +1,41 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall section failed. If this run built a firewall VM and
+# firewall_keep_failed_vm is on (the default for now; setup.sh
+# --delete-failed-vm turns it off), keep the VM for diagnostics, with what it
+# depends on: its first-boot files, its secrets, the LAN 1 bridge and this
+# VM's NIC. Otherwise undo everything this run made (cleanup_undo.yml).
+
+- name: Decide whether to keep the failed firewall VM
+  ansible.builtin.set_fact:
+    fw_keep_failed: >-
+      {{ (fw_created_vmid | default('') != '' or gk_created_vmid | default('') != '')
+      and firewall_keep_failed_vm | bool }}
+
+- name: "Kept the failed firewall VM for diagnostics"
+  ansible.builtin.debug:
+    msg: >-
+      Kept the firewall VM {{ fw_created_vmid }} ({{ firewall_name }}) for diagnostics: look at its
+      console in Proxmox (OPNsense's bootstrap log is /root/opnsense-bootstrap.log). Its first-boot ISO
+      ({{ fw_uploaded | default([]) | join(', ') }}) is still attached and holds secrets. Retrying the
+      section keeps this VM and waits for it once more. To start over: remove VM {{ fw_created_vmid }} and that
+      ISO in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry); or run
+      sudo bash /opt/funhau5/src/setup/setup.sh --tags firewall --delete-failed-vm, which undoes everything when the section fails.
+  changed_when: true
+  when: fw_keep_failed | bool and fw_created_vmid | default('') != ''
+
+- name: "Kept the failed gatekeeper for diagnostics"
+  ansible.builtin.debug:
+    msg: >-
+      Kept the gatekeeper {{ gk_created_vmid }} ({{ gatekeeper_name }}) for diagnostics: open its console in
+      Proxmox (logread shows OpenWrt's log). Retrying the section keeps it and waits for it once more. To
+      start over: remove container {{ gk_created_vmid }} in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry); or run
+      sudo bash /opt/funhau5/src/setup/setup.sh --tags firewall --delete-failed-vm, which undoes everything when the section fails.
+  changed_when: true
+  when: fw_keep_failed | bool and gk_created_vmid | default('') != ''
+
+- name: Undo what this run made
+  ansible.builtin.include_tasks: cleanup_undo.yml
+  when: not (fw_keep_failed | bool)

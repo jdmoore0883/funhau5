@@ -1,0 +1,142 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# A honeypot's log folder on the log disk (phase 5), made at create:
+# <segment>-<project id>, one XFS project quota (the retention's size, plus
+# room for raw files not yet parsed, plus the export cache), with:
+#   owner.json, format.json, settings.json  (root, read-only to all)
+#   raw/     stream user, parser's group (2770: the parser deletes what it read)
+#   stream/  stream user, parser's group (2750: how far each file is written)
+#   db/      parser (2750: events.sqlite, summary.json; the Midway reads)
+#   export/  parser, group crier (2750: the events files Fluent Bit reads;
+#            only once Stage 2's exports section has made crier)
+# A honeypot installed again, or rebuilt, carries on in its module's kept
+# folder instead (honeypot_logs_reuse, checked first by _logs_reuse_check.yml,
+# T-079): the same folder, name and project ID, live again under the new
+# guest, with the retention passed now. Its name keeps the segment it was
+# made on: _logs_find.yml finds a guest's folder by its owner file.
+# In:  hp_logs_segment, hp_vmid, hp_name, hp_manifest, honeypot_logs_days,
+# honeypot_logs_bytes (the Midway's: the module's own figure, or what the
+# operator set), honeypot_logs_reuse.
+# Out: hp_logs_folder, hp_logs_path, hp_logs_reused.
+
+- name: The retention
+  ansible.builtin.set_fact:
+    hp_logs_keep: "{{ {'days': honeypot_logs_days | int, 'bytes': honeypot_logs_bytes | int} }}"
+    hp_logs_reused: "{{ honeypot_logs_reuse | default('') | length > 0 }}"
+
+- name: A new folder
+  when: not hp_logs_reused | bool
+  block:
+    - name: "Pick the folder's name and project ID (the time, unique per create)"
+      ansible.builtin.set_fact:
+        hp_logs_project: "{{ now().timestamp() | int }}"
+
+    - name: Keep them
+      ansible.builtin.set_fact:
+        hp_logs_folder: "{{ hp_logs_segment }}-{{ hp_logs_project }}"
+        hp_logs_path: "{{ honeypot_logs_dir }}/{{ hp_logs_segment }}-{{ hp_logs_project }}"
+        hp_logs_created: "{{ hp_logs_project }}"
+
+    - name: Stop if the folder is there already
+      ansible.builtin.stat:
+        path: "{{ hp_logs_path }}"
+      register: hp_logs_stat
+      failed_when: hp_logs_stat.stat.exists
+
+    - name: Add the folder
+      ansible.builtin.file:
+        path: "{{ hp_logs_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Give it its own project quota
+      ansible.builtin.command:
+        argv: [xfs_quota, -x, -c, "project -s -p {{ hp_logs_path }} {{ hp_logs_project }}", "{{ honeypot_logs_dir }}"]
+      changed_when: true
+
+- name: "Carry on in the kept folder {{ honeypot_logs_reuse | default('') }}"
+  when: hp_logs_reused | bool
+  ansible.builtin.set_fact:
+    hp_logs_folder: "{{ honeypot_logs_reuse }}"
+    hp_logs_path: "{{ honeypot_logs_dir }}/{{ honeypot_logs_reuse }}"
+    hp_logs_project: "{{ hp_logs_old_owner.project | int }}"
+    hp_logs_created: "{{ hp_logs_old_owner.created | default(hp_logs_old_owner.project) | int }}"
+
+- name: Set the quota's limits
+  ansible.builtin.command:
+    argv:
+      - xfs_quota
+      - -x
+      - -c
+      - >-
+        limit -p bhard={{ hp_logs_keep.bytes + honeypot_logs_raw_bytes
+        + [hp_logs_keep.bytes * honeypot_logs_cache_share // 100, honeypot_logs_cache_min] | max }}
+        ihard={{ honeypot_logs_files }} {{ hp_logs_project }}
+      - "{{ honeypot_logs_dir }}"
+  changed_when: true
+
+- name: Add its parts
+  ansible.builtin.file:
+    path: "{{ hp_logs_path }}/{{ item.name }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ honeypot_logs_parse_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {name: raw, owner: "{{ honeypot_logs_stream_user }}", mode: "2770"}
+    - {name: stream, owner: "{{ honeypot_logs_stream_user }}", mode: "2750"}
+    - {name: db, owner: "{{ honeypot_logs_parse_user }}", mode: "2750"}
+
+# One raw folder per log file, made here so the parser's group may delete
+# in it (the stream's umask would leave it read-only to the group).
+- name: Add a raw folder per log file
+  ansible.builtin.file:
+    path: "{{ hp_logs_path }}/raw/{{ item }}"
+    state: directory
+    owner: "{{ honeypot_logs_stream_user }}"
+    group: "{{ honeypot_logs_parse_user }}"
+    mode: "2770"
+  loop: "{{ range(hp_manifest.logs | length) | list }}"
+
+- name: Is there an export user yet (Stage 2's exports section)
+  ansible.builtin.getent:
+    database: group
+    key: "{{ honeypot_logs_export_user }}"
+    fail_key: false
+
+- name: Add the export folder (Fluent Bit reads it; the parser writes)
+  when: (ansible_facts.getent_group | default({}))[honeypot_logs_export_user] | default(none) is not none
+  ansible.builtin.file:
+    path: "{{ hp_logs_path }}/export"
+    state: directory
+    owner: "{{ honeypot_logs_parse_user }}"
+    group: "{{ honeypot_logs_export_user }}"
+    mode: "2750"
+
+- name: Write what the parser reads
+  ansible.builtin.copy:
+    dest: "{{ hp_logs_path }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.data | to_nice_json }}"
+  loop:
+    - name: owner.json
+      data:
+        segment: "{{ hp_logs_segment }}"
+        vmid: "{{ hp_vmid | int }}"
+        name: "{{ hp_name }}"
+        module: "{{ honeypot_module }}"
+        project: "{{ hp_logs_project | int }}"
+        created: "{{ hp_logs_created | int }}"
+        state: live
+    - name: format.json
+      data: "{{ hp_manifest.logs }}"
+    - name: settings.json
+      data: "{{ hp_logs_keep }}"
+  loop_control:
+    label: "{{ item.name }}"

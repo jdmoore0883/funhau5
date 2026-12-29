@@ -1,0 +1,17 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+    The service opens its log for every line, so the file is moved and a new
+    one made (no copytruncate: nothing lost in between); the newest old file
+    stays uncompressed (delaycompress) so the log stream can finish it. -#}
+
+{{ ps_log_file }} {
+	weekly
+	rotate {{ ps_log_weeks }}
+	compress
+	delaycompress
+	missingok
+	notifempty
+	create 0640 {{ ps_user }} {{ ps_user }}
+	su {{ ps_user }} {{ ps_user }}
+}

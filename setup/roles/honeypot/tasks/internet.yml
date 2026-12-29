@@ -1,0 +1,156 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Allow or block one honeypot's internet access, as root with Stage 1's
+# Proxmox token. Started by honeypot.yml (the Midway's root runner, action
+# honeypot_internet) with honeypot_segment (HP01 ... HP99) and
+# honeypot_internet (on or off). Running or stopped, the honeypot keeps its
+# state.
+#   on:  out through WAN 2, and the DNS resolver's replies;
+#   off: neither (its DNS queries are still looked up and logged), and its
+#        open connections are ended, its log streams' too (they come back by
+#        themselves within seconds).
+# Bogons (every private and internal range) stay blocked either way: the rule
+# comes first and there is no setting for it (segment role, rules.yml).
+# Proxmox is the record: the tag "internet". It is added before access is
+# opened and removed only once access is closed, so a honeypot without the
+# tag never has access. If "on" fails, access is closed again.
+# Out: <honeypot_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+      - honeypot_internet | default('') in ['on', 'off']
+    fail_msg: honeypot_segment must be HP01 ... HP99; honeypot_internet on or off.
+    quiet: true
+
+- name: Change the honeypot's internet access
+  block:
+    - name: Nothing done yet
+      ansible.builtin.set_fact:
+        hp_opening: false
+        hp_want: "{{ honeypot_internet == 'on' }}"
+
+    - name: The firewall, the resolver and Proxmox
+      ansible.builtin.include_role:
+        name: segment
+        tasks_from: start.yml
+
+    - name: The honeypot on this segment
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: Stop if there is none
+      ansible.builtin.fail:
+        msg: "There is no honeypot on {{ honeypot_segment }}."
+      when: hp_on_segment | length == 0
+
+    - name: Stop if the firewall has no NIC on its segment
+      ansible.builtin.fail:
+        msg: "The firewall has no NIC on segment {{ honeypot_segment }}. Check it in Proxmox."
+      when: sg_segments[honeypot_segment] | default('') not in sg_fw_nics
+
+    - name: Its segment
+      ansible.builtin.set_fact:
+        sg_name: "{{ honeypot_segment }}"
+        sg_id: "{{ hp_seg_id }}"
+        sg_guest: "{{ hp_addr }}"
+        sg_nic: "{{ sg_fw_nics[sg_segments[honeypot_segment]] | regex_replace('^net', '') | int }}"
+        hp_had: "{{ honeypot_internet_tag in hp_tags }}"
+
+    - name: Its segment's rules
+      ansible.builtin.include_role:
+        name: segment
+        tasks_from: rules.yml
+
+    - name: Remember that this run opens it
+      ansible.builtin.set_fact:
+        hp_opening: "{{ hp_want | bool }}"
+
+    - name: "Tag the guest {{ hp_vmid }} before opening"
+      ansible.builtin.include_tasks: _internet_tag.yml
+      vars:
+        hp_tag_on: true
+      when: hp_want | bool and not hp_had | bool
+
+    - name: Its rules on the firewall
+      ansible.builtin.include_tasks: _policy.yml
+      vars:
+        hp_internet: "{{ hp_want | bool }}"
+        hp_end_connections: "{{ not hp_want | bool }}"
+
+    - name: Its rules
+      ansible.builtin.debug:
+        msg: "{{ honeypot_segment }}: {{ fw_results.detail | default('done') }}."
+      changed_when: fw_results.changed | default(false) | bool
+
+    - name: Its DNS replies
+      ansible.builtin.include_tasks: _dns.yml
+      vars:
+        hp_dns_also: "{{ [hp_seg_id] if hp_want | bool else [] }}"
+        hp_dns_without: "{{ [] if hp_want | bool else [hp_seg_id] }}"
+
+    - name: "Take the tag off the guest {{ hp_vmid }} once closed"
+      ansible.builtin.include_tasks: _internet_tag.yml
+      vars:
+        hp_tag_on: false
+      when: hp_had | bool and not hp_want | bool
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': honeypot_segment, 'vmid': hp_vmid | int, 'name': hp_name,
+          'internet': hp_want | bool, 'was': hp_had | bool} | to_json }}
+
+  rescue:
+    - name: Keep why
+      ansible.builtin.set_fact:
+        hp_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+        hp_after: >-
+          {{ 'Nothing was opened.' if hp_want | default(false) | bool
+          else 'It may still have internet access: try again, or disable the honeypot.' }}
+
+    - name: Close it again
+      when: hp_opening | default(false) | bool
+      block:
+        - name: Its rules on the firewall
+          ansible.builtin.include_tasks: _policy.yml
+          vars:
+            hp_internet: false
+            hp_end_connections: true
+
+        - name: Its DNS replies
+          ansible.builtin.include_tasks: _dns.yml
+          vars:
+            hp_dns_without: ["{{ hp_seg_id }}"]
+
+        - name: "Take the tag off the guest {{ hp_vmid }}"
+          ansible.builtin.include_tasks: _internet_tag.yml
+          vars:
+            hp_tag_on: false
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_after: Its access was blocked again.
+      rescue:
+        - name: Couldn't
+          ansible.builtin.set_fact:
+            hp_after: >-
+              Blocking it again failed too, so it may have internet access: block it from the Midway,
+              or disable the honeypot.
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          The internet access of the honeypot on {{ honeypot_segment }} wasn't changed: {{ hp_error }}
+          {{ hp_after }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ sg_tmp_dir.path }}"
+        state: absent
+      when: sg_tmp_dir.path is defined

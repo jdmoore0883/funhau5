@@ -1,0 +1,24 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The module's "reboot" request (or the core's own, given in fw_restart_why):
+# restart the firewall VM through Proxmox (a clean shutdown and start, which
+# also applies pending VM settings), then wait until the module says it is
+# ready.
+
+- name: "Restart the firewall VM {{ fw_vmid }}"
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/status/reboot"
+    pve_form:
+      timeout: "300"
+
+- name: "Restarted the firewall VM"
+  ansible.builtin.debug:
+    msg: "Restarted the firewall VM {{ fw_vmid }} ({{ firewall_name }}), {{ fw_restart_why | default('as its module asked') }}; waiting for it."
+  changed_when: true
+
+- name: Wait for the firewall to answer again
+  ansible.builtin.include_tasks: wait_api.yml

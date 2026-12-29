@@ -1,0 +1,30 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One look at a guest_exec command (guest_exec.yml's loop), once a second
+# until it has finished. In: fw_ge_try, fw_ge_pid. Out: fw_ge_done,
+# fw_ge_status (Proxmox's exec-status: exited, exitcode, out-data, err-data).
+#
+# Ansible decides which repeats of a looped include run before the first one
+# does, so each repeat checks for itself and, once fw_ge_done is set, does
+# nothing (no call, no pause), as agent_ping.yml does.
+
+- name: Look once more, if still needed
+  when: not fw_ge_done | bool
+  block:
+    - name: "Wait a moment ({{ fw_ge_try }})"
+      ansible.builtin.pause:
+        seconds: 1
+      when: fw_ge_try | int > 0
+
+    - name: Ask the guest agent
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/agent/exec-status?pid={{ fw_ge_pid }}"
+
+    - name: Has it finished?
+      ansible.builtin.set_fact:
+        fw_ge_done: "{{ pve_data.exited | default(0) | int == 1 }}"
+        fw_ge_status: "{{ pve_data | default({}, true) }}"

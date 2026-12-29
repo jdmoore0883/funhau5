@@ -1,0 +1,19 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_uplink: sets the uplink (WAN 1) to DHCP or a static address,
+# applied with rollback. Results: changed, detail, address.
+# The work is done by files/openwrt-uci.py (its docstring says how); this
+# writes its answer as the results file (module-contract.md).
+
+- name: "Run set_uplink"
+  ansible.builtin.include_tasks: _run.yml
+  vars:
+    ow_entry: set_uplink
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ ow_out }}/results.yml"
+    mode: "0600"
+    content: "{{ ow_result | to_nice_yaml(indent=2) }}"

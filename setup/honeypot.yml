@@ -1,0 +1,66 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The core's playbook for honeypots, installed by Stage 2 under
+# /opt/funhau5/core and run as root by the Midway's root runner (actions
+# honeypot_create, _enable, _disable, _reset, _internet, _cap, _delete,
+# _rebuild, _purge, logs_retention, logs_delete, module_add and
+# module_remove), which passes:
+#   honeypot_action   - create, enable, disable, reset, internet, cap,
+#                       delete, logs_retention, logs_delete, logs_purge or
+#                       module_check
+#   honeypot_module   - create, logs_purge, module_check: the module, e.g.
+#                       honeypot_portspoof
+#   honeypot_module_dir - module_check only, optional: an uploaded module's
+#                       folder, its manifest checked before it is added
+#   honeypot_name     - create only, optional: its name in Proxmox
+#   honeypot_cores, honeypot_memory, honeypot_disk_gb, honeypot_internet,
+#   honeypot_ports, honeypot_cap_mbit - create only, optional: the
+#                       operator's settings (T-079; see create.yml)
+#   honeypot_logs_reuse - create only, optional: a kept log folder of the
+#                       module to carry on in
+#   honeypot_segment_want - create only, optional: the segment to use (a
+#                       rebuild keeps its own)
+#   honeypot_logs_days, honeypot_logs_bytes - create: the retention (the
+#                       module's own figure or the operator's, the Midway
+#                       picks); logs_retention: the folder's new one
+#   honeypot_logs_disk_gb - create only, optional: the log disk's new size
+#                       (GiB), grown before the guest is made (storage
+#                       allotments; 0 or missing: as it is)
+#   honeypot_segment  - enable, disable, reset, internet, cap, delete:
+#                       HP01 ... HP99
+#   honeypot_reset_after - reset only: enable or stop, once restored
+#   honeypot_internet - internet only: on or off
+#   honeypot_cap_mbit - cap only: its interface's cap in Mbit/s, 0 for none
+#   honeypot_logs     - delete only: delete (the default) or keep its logs
+#   honeypot_logs_folder - logs_retention, logs_delete: the log folder,
+#                       hpNN-<id> (logs_delete: kept ones only)
+#   honeypot_out      - a folder of root's for result.json
+#   funhau5_log       - the log the modules' runs are added to
+
+- name: Funhau5 honeypot
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - roles/firewall/defaults/main.yml
+    - roles/segment/defaults/main.yml
+  vars:
+    # The segment's tasks write their own result here; this playbook's
+    # result replaces it.
+    segment_out: "{{ honeypot_out }}"
+
+  tasks:
+    - name: Check the variables from the runner
+      ansible.builtin.assert:
+        that:
+          - honeypot_action | default('') in ['create', 'enable', 'disable', 'reset', 'internet', 'cap', 'delete',
+            'logs_retention', 'logs_delete', 'logs_purge', 'module_check']
+          - honeypot_out | default('') is match('^/')
+        fail_msg: Start this with the Midway's root runner (funhau5-run), not ansible-playbook directly.
+        quiet: true
+
+    - name: "Honeypot: {{ honeypot_action }}"
+      ansible.builtin.include_role:
+        name: honeypot
+        tasks_from: "{{ honeypot_action }}.yml"

@@ -1,0 +1,20 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point expose: brings every uplink named in change in step with
+# forwards (DNAT redirects, the core's order, the catch-all last), applied
+# with rollback. Results: changed, detail.
+# The work is done by files/openwrt-uci.py (its docstring says how); this
+# writes its answer as the results file (module-contract.md).
+
+- name: "Run expose"
+  ansible.builtin.include_tasks: _run.yml
+  vars:
+    ow_entry: expose
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ ow_out }}/results.yml"
+    mode: "0600"
+    content: "{{ ow_result | to_nice_yaml(indent=2) }}"

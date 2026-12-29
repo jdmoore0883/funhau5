@@ -1,0 +1,47 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Call an entry point that may ask for requests (add_segment, apply_policy,
+# set_login), then carry them out in the order the module gives: reboot
+# (restart the firewall through Proxmox, wait until it is ready), then rerun
+# (call it once more; any request from that second call fails the run); or
+# guest_exec alone, set_login's only (run one command in the firewall VM,
+# guest_exec.yml).
+# In:  mc_entry, mc_input, mc_collect (true for guest_exec: its input file
+#      is in out/). Out: fw_results (from the last call).
+
+- name: "Call the module's {{ mc_entry }}"
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_allow_requests: true
+
+- name: Check what the module asked for
+  ansible.builtin.assert:
+    that: >-
+      fw_request_names in [[], ['reboot'], ['rerun'], ['reboot', 'rerun']]
+      or (fw_request_names == ['guest_exec'] and mc_entry == 'set_login')
+    fail_msg: >-
+      The firewall module's {{ mc_entry }} asked for {{ fw_request_names | join(', ') }};
+      the core takes reboot, then rerun, in that order, or guest_exec alone (set_login only).
+    quiet: true
+
+- name: Keep the module's requests
+  ansible.builtin.set_fact:
+    fw_mcr_requests: "{{ fw_request_names }}"
+
+- name: Run the module's command in the firewall VM, as it asked
+  ansible.builtin.include_tasks: guest_exec.yml
+  vars:
+    ge: "{{ fw_results.requests[0].guest_exec }}"
+  when: "'guest_exec' in fw_mcr_requests"
+
+- name: Restart the firewall, as the module asked
+  ansible.builtin.include_tasks: restart.yml
+  when: "'reboot' in fw_mcr_requests"
+
+- name: "Call {{ mc_entry }} once more, as the module asked"
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_allow_requests: false
+  when: "'rerun' in fw_mcr_requests"

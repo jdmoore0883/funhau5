@@ -1,0 +1,102 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Honeypots (the core's part): the guest on its segment, the build through
+# the honeypot module (as rigger), the health check. Nothing here is specific
+# to one honeypot: that is the module's job (its manifest and entry points).
+
+# The honeypot modules' user (module-contract.md: only the build key, no
+# secrets) and where the modules are installed (root-owned, read-only to it).
+honeypot_module_user: rigger
+honeypot_modules_dir: /opt/funhau5/modules/honeypot
+# The built-in modules: roles in this bundle.
+honeypot_builtin_modules: [honeypot_portspoof]
+
+# The guest on Proxmox: tagged so the core finds it again (Proxmox is the
+# record until the Midway's register exists), in the funhau5 pool.
+honeypot_tags: funhau5;honeypot
+# Added while a honeypot is enabled: the core builds WAN 2's forwards from
+# the guests that carry it (Proxmox is the record). Each guest also carries
+# its module's name as a tag (e.g. honeypot_portspoof).
+honeypot_exposed_tag: exposed
+# Added while a honeypot has internet access (out through WAN 2, and DNS
+# replies): the module's manifest decides how it starts (internet: true;
+# no access if it isn't there), the Midway's switch changes it.
+honeypot_internet_tag: internet
+honeypot_pool: funhau5
+# The cap on a new honeypot's network interface (Mbit/s, each direction),
+# set by Proxmox once it is built: the fallback under every other limit. The
+# Midway changes it per honeypot (0: none). Modules have no say in it.
+honeypot_cap_default: 100
+# Search domain set by Proxmox (a common home router's), seen inside.
+honeypot_searchdomain: lan
+# Proxmox's container templates (the module names which one).
+honeypot_template_storage: local
+
+# The log stream (module-contract.md): the account inside every honeypot
+# (a monitoring agent's, which explains a lasting SSH session from one
+# address), where the forced command goes, and where the main server keeps
+# each honeypot's stream key and SSH host key (root only; one folder per
+# segment, e.g. hp01, deleted with the honeypot).
+honeypot_stream_user: monitor
+honeypot_stream_command: /usr/local/libexec/check-logs
+honeypot_state_dir: /var/lib/funhau5/honeypots
+# The main server's address as the honeypots see it (LAN 1, no NAT).
+honeypot_main_address: "{{ firewall_lan1_main }}"
+
+# How long the core waits for the guest's SSH server before the build, and
+# for the build key to be refused after it (seconds).
+honeypot_ssh_timeout: 300
+honeypot_ssh_gone_timeout: 180
+# How long a guest has to shut down cleanly before it is stopped (seconds).
+honeypot_shutdown_timeout: 60
+# How long the health check waits for the guest's service after a start.
+honeypot_health_wait: 60
+
+# The clean backup (T-059): made by Proxmox (vzdump) at the end of create,
+# while the honeypot is stopped and has never been exposed; restored over the
+# same guest on reset; deleted with the honeypot. Kept on the host's "local"
+# storage (Stage 1 turns on its backup content type), protected so no
+# pruning removes it. The core only ever touches backups whose notes start
+# with honeypot_backup_mark: a backup of an older guest with the same ID, or
+# one the operator made, is left alone.
+honeypot_backup_storage: local
+honeypot_backup_mark: "Funhau5 clean backup"
+# On reset, after the forwards are taken back: time for the log streams to
+# fetch the last lines before they are stopped (seconds).
+honeypot_reset_settle: 5
+# Each reset is added to resets.json in the honeypot's log folder (the
+# Midway marks them on its activity chart): the newest this many are kept.
+honeypot_resets_kept: 100
+
+# Log retrieval (phase 5): the log disk's mount, one folder per honeypot
+# (<segment>-<project id>, one XFS project quota each; dns-<id> is the
+# DNS resolver's), the users of the
+# stream units and of the parser, and the retention a honeypot starts with
+# (the module may suggest its own: logs_retention in its manifest, which
+# wins). The Midway passes the retention at create (the module's own, the
+# Settings page's default, or what its page set: T-079), so these two only
+# apply when the core runs without it. The quota is the
+# retention's size, plus room for raw files not yet parsed, plus the export
+# cache (a share of the size, at least the minimum; storage allotments). The
+# Midway's storage.py mirrors these three: keep them in step.
+honeypot_logs_dir: /var/lib/funhau5/logs
+honeypot_logs_stream_user: usher
+honeypot_logs_parse_user: fortuneteller
+honeypot_logs_unit: funhau5-logstream
+# Fluent Bit's user (Bigtop exports, T-066): the group of each folder's
+# export/ (setgid), so it reads the events files and nothing else.
+honeypot_logs_export_user: crier
+honeypot_logs_days: 30
+honeypot_logs_bytes: 1073741824
+honeypot_logs_raw_bytes: 268435456
+honeypot_logs_cache_share: 25
+honeypot_logs_cache_min: 134217728
+# The log disk (Stage 2's logs_disk_serial), grown at create when the
+# Midway's storage check asks for it: honeypot_logs_disk_gb is its new size
+# (0: as it is); this much must stay free on the storage afterwards.
+honeypot_logs_disk_serial: funhau5-logs
+honeypot_logs_disk_gb: 0
+honeypot_logs_grow_spare_gb: 8
+honeypot_logs_files: 2000

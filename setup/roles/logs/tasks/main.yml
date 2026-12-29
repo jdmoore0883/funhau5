@@ -1,0 +1,121 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The log section (phase 5 of the Portspoof plan; T-015):
+#   1. the log disk: found by its serial, or added through the Proxmox API
+#      (after checking the storage keeps logs_disk_spare_gb free), made XFS
+#      once, mounted with project quotas, grown if Proxmox enlarged it;
+#   2. the stream user (usher) and the parser's (fortuneteller); the
+#      Midway's user may read the parser's summaries;
+#   3. the stream and parser programs, their units; the parser runs;
+#   4. the syslog listener: rsyslog takes the firewall's log (T-054), and a
+#      local stream follows its file into the firewall's log folder.
+# Honeypot folders and stream instances are made by the core, per honeypot
+# (create, enable). Proxmox is the record: a rerun finds the disk again.
+
+- name: Log section
+  block:
+    - name: Install XFS's tools
+      ansible.builtin.apt:
+        name: xfsprogs
+        state: present
+
+    - name: The log disk
+      ansible.builtin.include_tasks: disk.yml
+
+    - name: Add the parser's group (readers of its summaries)
+      ansible.builtin.group:
+        name: "{{ honeypot_logs_parse_user }}"
+        system: true
+
+    - name: Add the parser's user (no login, no home)
+      ansible.builtin.user:
+        name: "{{ honeypot_logs_parse_user }}"
+        group: "{{ honeypot_logs_parse_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: /nonexistent
+        create_home: false
+        comment: Funhau5 log parser
+
+    - name: Add the stream user (no login, no home; writes into the parser's group)
+      ansible.builtin.user:
+        name: "{{ honeypot_logs_stream_user }}"
+        group: "{{ honeypot_logs_parse_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: /nonexistent
+        create_home: false
+        comment: Funhau5 log stream
+
+    - name: Let the Midway read the summaries
+      ansible.builtin.user:
+        name: "{{ midway_web_user }}"
+        groups: ["{{ honeypot_logs_parse_user }}"]
+        append: true
+      register: logs_midway_group
+
+    - name: The log disk's top folder
+      ansible.builtin.file:
+        path: "{{ honeypot_logs_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the stream and parser programs
+      ansible.builtin.copy:
+        src: "{{ midway_src }}/logs/{{ item }}"
+        dest: "{{ logs_bin_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop: [funhau5-logstream, funhau5-logparse]
+      register: logs_programs
+
+    - name: Install the units
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "/etc/systemd/system/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {src: funhau5-logstream@.service.j2, dest: "{{ honeypot_logs_unit }}@.service"}
+        - {src: funhau5-logparse.service.j2, dest: "{{ logs_parse_unit }}.service"}
+      register: logs_units
+
+    - name: Start the parser (and again after an update)
+      ansible.builtin.systemd_service:
+        name: "{{ logs_parse_unit }}.service"
+        enabled: true
+        state: "{{ 'restarted' if (logs_programs.changed or logs_units.changed) else 'started' }}"
+        daemon_reload: "{{ logs_units.changed }}"
+      when: not ansible_check_mode
+
+    # Running streams pick up a new program on their next restart (each
+    # stream restarts on every rotation anyway); restart them now.
+    - name: Restart the running streams after an update
+      ansible.builtin.shell:
+        cmd: >-
+          systemctl list-units --plain --no-legend --state=active '{{ honeypot_logs_unit }}@*'
+          | awk '{print $1}' | xargs -r systemctl restart
+      changed_when: true
+      when: (logs_programs.changed or logs_units.changed) and not ansible_check_mode
+
+    - name: The syslog listener (the firewall's log)
+      ansible.builtin.include_tasks: syslog.yml
+
+    - name: Restart the Midway (it may now read the summaries)
+      ansible.builtin.systemd_service:
+        name: funhau5-midway.service
+        state: restarted
+      when: logs_midway_group.changed and not ansible_check_mode
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ logs_tmp }}"
+        state: absent
+      when: logs_tmp | default('') | length > 0

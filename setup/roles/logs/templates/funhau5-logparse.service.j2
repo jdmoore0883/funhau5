@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the log parser. Reads the raw files on the log disk into each
+# honeypot's database, every few seconds. No network, no credentials.
+[Unit]
+Description=Funhau5 log parser
+After={{ logs_mount_unit }}
+Requires={{ logs_mount_unit }}
+
+[Service]
+User={{ honeypot_logs_parse_user }}
+Group={{ honeypot_logs_parse_user }}
+ExecStart=/usr/bin/python3 {{ logs_bin_dir }}/funhau5-logparse --root {{ honeypot_logs_dir }} --interval {{ logs_parse_interval }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=10
+UMask=0027
+ReadWritePaths={{ honeypot_logs_dir }}
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+IPAddressDeny=any
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+MemoryMax=192M
+TasksMax=4
+CPUQuota=50%
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

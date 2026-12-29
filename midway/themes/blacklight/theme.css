@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright (C) 2026 jdmoore0883
+ *
+ * Blacklight: The Funhau5 under UV light. Highlighter green, neon pink
+ * and violet glowing on near black.
+ * Fonts (licences in fonts/): Rye (SIL Open Font License 1.1, unmodified),
+ * Inter and JetBrains Mono (SIL Open Font License 1.1, subset to Latin,
+ * WOFF2), White Rabbit (MIT licence, unmodified).
+ */
+
+@font-face {
+  font-family: "Rye";
+  src: url("fonts/rye.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "White Rabbit";
+  src: url("fonts/white-rabbit.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  /* Surfaces */
+  --ground: #0a0612;
+  --panel: #150c24;
+  --bar: #110a1e;
+  --line: #3d2468;
+  --line-soft: #23153c;
+
+  /* Text */
+  --text: #f2ebff;
+  --text-soft: #d3c5f1;
+  --muted: #a794cd;
+  --faint: #6b5891;
+
+  /* Highlighter green, neon pink, UV violet */
+  --accent: #c6ff3d;
+  --accent-hover: #e2ff9a;
+  --accent-deep: #9bd400;
+  --accent-ink: #0a0612;
+  --stripe-a: #ff2fd0;
+  --stripe-b: #7b2cff;
+
+  /* States */
+  --ok: #3dffb5;
+  --ok-bg: rgb(61 255 181 / 12%);
+  --warn: #ffd23a;
+  --warn-bg: rgb(255 210 58 / 14%);
+  --error: #ff4f9a;
+  --error-bg: rgb(255 79 154 / 14%);
+  --idle-bg: #23153c;
+
+  /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). UV green, neon red */
+  --wan1-ip: #7dff6a;
+  --wan2-ip: #ff4f7b;
+
+  /* Fonts */
+  --font-display: "Rye", Georgia, serif;
+  --font-text: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-wan1-ip: "White Rabbit", var(--font-mono);
+  --font-wan2-ip: "Rye", var(--font-display);
+}

@@ -1,0 +1,96 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Make a honeypot's clean backup (T-059), with Proxmox's vzdump: the stopped
+# guest, compressed, protected (no pruning removes it), its notes marked as
+# Funhau5's. The older clean backups of the guest are deleted only once the
+# new one is made, so a failure leaves the old one usable.
+# In: hp_vmid, hp_name, fw_pve; the guest must be stopped.
+# Out: hp_backup (the new backup's content row: volid, size, ctime).
+
+- name: Its clean backups so far
+  ansible.builtin.include_tasks: _backup_find.yml
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    hp_backups_before: "{{ hp_backups }}"
+
+# A backup can't be bigger than the guest's disk: that much must be free.
+- name: "Guest {{ hp_vmid }}'s disk size"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/current"
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_backup_need: "{{ pve_data.maxdisk | default(0) | int }}"
+
+- name: "Free space on {{ honeypot_backup_storage }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_backup_storage }}/status"
+
+- name: Stop if the storage doesn't take backups, or is too full
+  ansible.builtin.fail:
+    msg: >-
+      {% if 'backup' not in (pve_data.content | default('')).split(',') %}The storage
+      {{ honeypot_backup_storage }} doesn't take backups (its content types: {{ pve_data.content | default('none') }}).
+      Run Stage 1 again, or turn on "Backup" for it in Proxmox (Datacenter, Storage).
+      {%- else %}The storage {{ honeypot_backup_storage }} has
+      {{ (pve_data.avail | default(0) | int / 2**30) | round(1) }} GiB free; the clean backup needs up to
+      {{ (hp_backup_need | int / 2**30) | round(1) }} GiB (the guest's disk). Free some space on it.{% endif %}
+  when: >-
+    'backup' not in (pve_data.content | default('')).split(',')
+    or pve_data.avail | default(0) | int < hp_backup_need | int
+
+- name: "Back up guest {{ hp_vmid }} ({{ hp_name }})"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/vzdump"
+    pve_form:
+      vmid: "{{ hp_vmid }}"
+      storage: "{{ honeypot_backup_storage }}"
+      mode: stop
+      compress: zstd
+      protected: 1
+      # This backup only: no other backup is pruned.
+      remove: 0
+      notes-template: "{{ honeypot_backup_mark }} of {{ hp_name }}: restored on reset"
+
+- name: Its clean backups now
+  ansible.builtin.include_tasks: _backup_find.yml
+
+- name: The new one
+  ansible.builtin.set_fact:
+    hp_backup_new: >-
+      {{ hp_backups | rejectattr('volid', 'in', hp_backups_before | map(attribute='volid') | list) | list }}
+
+- name: Stop if there isn't exactly one
+  ansible.builtin.fail:
+    msg: >-
+      Proxmox reported the backup of guest {{ hp_vmid }} as done, but
+      {{ 'no' if hp_backup_new | length == 0 else hp_backup_new | length }} new clean backups are on
+      {{ honeypot_backup_storage }}. Check its Backups list in Proxmox.
+  when: hp_backup_new | length != 1
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_backup: "{{ hp_backup_new[0] }}"
+
+- name: "Backed up"
+  ansible.builtin.debug:
+    msg: "Clean backup of {{ hp_name }}: {{ hp_backup.volid }} ({{ (hp_backup.size | default(0) | int / 2**20) | round(1) }} MiB)."
+  changed_when: true
+
+- name: Delete the older clean backups
+  ansible.builtin.include_tasks: _backup_delete.yml
+  vars:
+    hp_backups_gone: "{{ hp_backups_before }}"
+  when: hp_backups_before | length > 0

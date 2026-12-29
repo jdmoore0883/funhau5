@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The midway section: installs the Midway, the web UI (../../../midway/).
+# Every package it needs comes from the base section.
+
+# The app: the repo's midway/ folder, beside the setup folder.
+midway_src: "{{ playbook_dir | dirname }}/midway"
+
+# Users and their shared group (the central database).
+midway_group: midway
+midway_web_user: barker
+midway_worker_user: roustabout
+
+# Where things go on the main server (decided layout, T-029).
+midway_app_dir: /opt/funhau5/midway
+midway_bin_dir: /opt/funhau5/bin
+midway_runner: "{{ midway_bin_dir }}/funhau5-run"
+midway_etc_dir: /etc/funhau5/midway
+midway_env_file: "{{ midway_etc_dir }}/midway.env"
+# The read-only Proxmox token: Stage 1 hands it over in the secrets folder,
+# this section moves it here, readable by barker only (T-035).
+midway_readonly_handover: /etc/funhau5/secrets/proxmox-readonly
+midway_readonly_file: "{{ midway_etc_dir }}/proxmox-readonly"
+midway_data_dir: /var/lib/funhau5/midway
+midway_log_dir: /var/log/funhau5
+# Uploaded module packages wait here for the runner (barker's alone), and the
+# largest nginx lets through: a bit over the Midway's own limit (uploads.py,
+# MAX_BYTES; the runner's MAX_PACKAGE), which gives a better message.
+midway_uploads_dir: /var/lib/funhau5/uploads
+# The back gate's exchange with the Proxmox host (T-094): the Midway writes
+# request.json, the host (root, through the guest agent) state.json.
+midway_host_dir: /var/lib/funhau5/host
+midway_upload_max: 17m
+# Gunicorn's socket, reached by nginx only (its user joins barker's group).
+midway_socket_dir: /run/funhau5-midway
+midway_socket: "{{ midway_socket_dir }}/midway.sock"
+midway_nginx_user: www-data
+# The root runner's socket (funhau5-run.socket, group midway).
+midway_runner_socket: /run/funhau5-run.sock
+# The runner's own state (the login check limit), root only.
+midway_runner_state_dir: /run/funhau5-run
+
+# Gunicorn: small, for an 8 GB host.
+midway_gunicorn_workers: 2
+midway_gunicorn_threads: 4
+
+# Debian's htmx (libjs-htmx, from the base section).
+midway_htmx_file: /usr/share/javascript/htmx/htmx.min.js
+# Debian's dygraphs (libjs-dygraphs): the honeypot page's charts.
+midway_dygraphs_file: /usr/share/javascript/dygraphs/dygraph.min.js
+
+# The address in the summary: the main server's LAN 1 address.
+midway_address: "{{ base_cert_address }}"

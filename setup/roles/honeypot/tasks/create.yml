@@ -1,0 +1,653 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Create and build one honeypot, as root with Stage 1's Proxmox token.
+# Started by honeypot.yml (the Midway's root runner, action honeypot_create)
+# with honeypot_module (e.g. honeypot_portspoof) and, optionally, the
+# operator's settings from the Midway's details page (T-079; each empty or 0
+# for the module's own): honeypot_name (its name in Proxmox), honeypot_cores,
+# honeypot_memory (MB), honeypot_disk_gb, honeypot_internet (on or off),
+# honeypot_ports (its forwards' ports on WAN 2: [{port, outside}], outside 0
+# for off), honeypot_cap_mbit (-1: honeypot_cap_default); and
+# honeypot_logs_disk_gb (the log disk's new size, grown first; 0: as it is),
+# honeypot_logs_reuse (a kept log folder of this module to carry on in, live
+# again) and honeypot_segment_want (the segment to use, if free: a rebuild):
+#   1. reads the module's manifest; creates the next segment (segment role);
+#   2. creates the guest on it, from the template the module names, with a
+#      one-time build key (Proxmox's ssh-public-keys), a NIC with one of the
+#      module's OUIs, and the gateway as its DNS server; starts it;
+#   3. opens the build window (out through WAN 2, and DNS replies) if the
+#      module needs the internet to build;
+#   4. runs the module's build (as rigger, over SSH with the build key),
+#      handing it the log stream's key and forced command (kept by the core
+#      in honeypot_state_dir/<segment>, with the guest's SSH host key);
+#   5. checks that the build key is refused and the stream key can only run
+#      its forced command, closes the build window (internet access from
+#      here on is what the manifest says: internet, no if it isn't there),
+#      caps the guest's interface (honeypot_cap_default), restarts the guest
+#      and runs the module's health check from here;
+#   6. shuts the guest down: enabling it (and its forwards) comes later;
+#   7. makes its clean backup (T-059), restored on reset.
+# If any step fails, the guest and its backup are deleted and the segment
+# removed (its bridge and NIC parked as a spare); a kept log folder it was to
+# carry on in is left kept. The build key is deleted whatever happens.
+# Out: <honeypot_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_module | default('') is match('^honeypot_[a-z0-9_]+$')
+      - honeypot_name | default('') is match('^([a-z][a-z0-9-]{0,62})?$')
+      - honeypot_logs_disk_gb | default(0) | string is match('^[0-9]{1,5}$')
+      - honeypot_cores | default(0) | string is match('^[0-9]{1,2}$')
+      - honeypot_memory | default(0) | string is match('^[0-9]{1,6}$')
+      - honeypot_disk_gb | default(0) | string is match('^[0-9]{1,4}$')
+      - honeypot_internet | default('') in ['', 'on', 'off']
+      - honeypot_cap_mbit | default(-1) | string is match('^(-1|[0-9]{1,5})$')
+      - honeypot_ports | default([]) is sequence and honeypot_ports | default([]) is not string
+      - honeypot_logs_reuse | default('') is match('^(hp[0-9]{2}-[0-9]{1,12})?$')
+      - honeypot_segment_want | default('') is match('^(HP(0[1-9]|[1-9][0-9]))?$')
+    fail_msg: >-
+      honeypot_module must be a honeypot module's name; honeypot_name, if given, a hostname;
+      honeypot_logs_disk_gb, honeypot_cores, honeypot_memory and honeypot_disk_gb, if given,
+      whole numbers; honeypot_internet on or off; honeypot_ports a list;
+      honeypot_logs_reuse a log folder's name; honeypot_segment_want HP01 ... HP99.
+    quiet: true
+
+- name: Look for the module
+  ansible.builtin.stat:
+    path: "{{ honeypot_modules_dir }}/{{ honeypot_module }}/manifest.yml"
+  register: hp_manifest_stat
+
+- name: Stop if it isn't installed
+  ansible.builtin.fail:
+    msg: "No honeypot module {{ honeypot_module }} in {{ honeypot_modules_dir }}."
+  when: not hp_manifest_stat.stat.exists
+
+- name: Read its manifest
+  ansible.builtin.include_vars:
+    file: "{{ honeypot_modules_dir }}/{{ honeypot_module }}/manifest.yml"
+    name: hp_manifest
+
+- name: Check its manifest
+  ansible.builtin.include_tasks: _manifest.yml
+
+- name: Its name, log files and SSH server
+  ansible.builtin.set_fact:
+    hp_name: "{{ honeypot_name | default('', true) or hp_manifest.guest.default_name }}"
+    # The operator's settings (the Midway's details page), else the module's.
+    hp_cores: "{{ (honeypot_cores | default(0) | int) or hp_manifest.guest.cores | int }}"
+    hp_memory: "{{ (honeypot_memory | default(0) | int) or hp_manifest.guest.memory | int }}"
+    hp_disk_gb: "{{ (honeypot_disk_gb | default(0) | int) or hp_manifest.guest.disk_gb | int }}"
+    hp_internet: >-
+      {{ (honeypot_internet == 'on') if honeypot_internet | default('') | length > 0
+      else hp_manifest.internet | default(false) | bool }}
+    hp_cap: >-
+      {{ honeypot_cap_mbit | int if honeypot_cap_mbit | default(-1) | int >= 0 else honeypot_cap_default | int }}
+    hs_logs: "{{ hp_manifest.logs | map(attribute='path') | list }}"
+    hp_ssh_server: "{{ hp_manifest.ssh_server | default('openssh') }}"
+    hp_ssh_port: "{{ hp_manifest.ssh_port | default(22) | int }}"
+
+# Log retrieval needs the log disk (Stage 2's logs section): checked before
+# anything is made.
+- name: Look for the log disk
+  ansible.builtin.command:
+    argv: [findmnt, -n, -o, "FSTYPE,OPTIONS", --mountpoint, "{{ honeypot_logs_dir }}"]
+  register: hp_logs_mount
+  changed_when: false
+  failed_when: false
+
+- name: Stop if it isn't there
+  ansible.builtin.fail:
+    msg: >-
+      No log disk on {{ honeypot_logs_dir }} (XFS with project quotas). Run the logs
+      section (sudo funhau5-setup logs), then create the honeypot.
+  when: hp_logs_mount.rc != 0 or hp_logs_mount.stdout is not search('^xfs .*prjquota')
+
+- name: Check the settings against the module
+  ansible.builtin.include_tasks: _settings.yml
+
+- name: Check the kept log folder to carry on in
+  ansible.builtin.include_tasks: _logs_reuse_check.yml
+  when: honeypot_logs_reuse | default('') | length > 0
+
+- name: Add a temporary folder (root only)
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot.
+  register: hp_tmp_dir
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_tmp: "{{ hp_tmp_dir.path }}"
+    hp_created: false
+    hp_segment_made: false
+    hp_state: ""
+    hp_vmid: ""
+    hp_logs_path: ""
+    hp_backup: {}
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_fw_tmp_dir
+
+- name: Create the honeypot
+  block:
+    - name: Keep it
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+
+    - name: Proxmox
+
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypots there
+      ansible.builtin.include_tasks: _find.yml
+
+    - name: Stop if the name is taken
+      ansible.builtin.fail:
+        msg: "A guest named {{ hp_name }} is already there. Pick another name."
+      when: hp_name in hp_names
+
+    - name: Its segment
+      ansible.builtin.include_role:
+        name: segment
+        tasks_from: create.yml
+      vars:
+        segment_want: "{{ honeypot_segment_want | default('') }}"
+
+    - name: Remember that this run made the segment
+      ansible.builtin.set_fact:
+        hp_segment_made: true
+
+    # The segment's tasks used (and deleted) a folder of their own, with the
+    # Proxmox certificate in it: back to ours, and fetch the certificate again.
+    - name: Back to this run's temporary folder
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+
+    - name: Proxmox again (certificate in this run's folder)
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: This VM (its storage)
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: find_self.yml
+
+    # Storage allotments: the Midway's check found its logs won't fit, so the
+    # log disk grows first, before the guest is made. It never shrinks: if
+    # the create fails later, the disk stays grown (and is used next time).
+    - name: Grow the log disk
+      ansible.builtin.include_tasks: _logs_grow.yml
+      when: honeypot_logs_disk_gb | default(0) | int > 0
+
+    - name: Make the one-time build key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "", -f, "{{ hp_tmp }}/build-key"]
+        creates: "{{ hp_tmp }}/build-key"
+
+    - name: Read its public half
+      ansible.builtin.slurp:
+        src: "{{ hp_tmp }}/build-key.pub"
+      register: hp_pub_raw
+
+    # The segment is new, so anything left in its folder is stale.
+    - name: Start the honeypot's own folder afresh (stream key, host key)
+      ansible.builtin.file:
+        path: "{{ honeypot_state_dir }}/{{ sg_id }}"
+        state: absent
+
+    - name: Keep its path
+      ansible.builtin.set_fact:
+        hp_state: "{{ honeypot_state_dir }}/{{ sg_id }}"
+
+    - name: Add the honeypot's own folder (root only)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop: ["{{ honeypot_state_dir }}", "{{ hp_state }}"]
+
+    - name: Make the log stream's key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "", -f, "{{ hp_state }}/stream-key"]
+        creates: "{{ hp_state }}/stream-key"
+
+    - name: Read its public half
+      ansible.builtin.slurp:
+        src: "{{ hp_state }}/stream-key.pub"
+      register: hp_stream_pub_raw
+
+    - name: Write the log stream's forced command (for the module to install)
+      ansible.builtin.template:
+        src: stream-command.sh.j2
+        dest: "{{ hp_tmp }}/stream-command"
+        owner: root
+        group: root
+        mode: "0600"
+
+    # How the core reaches the guest over SSH from here on: the host key
+    # saved below (under the alias "guest", whatever the port), nothing else
+    # accepted.
+    - name: SSH options for the core's checks
+      ansible.builtin.set_fact:
+        hp_ssh: >-
+          {{ ['ssh', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'ConnectTimeout=10',
+          '-o', 'PreferredAuthentications=publickey', '-o', 'HostKeyAlias=guest',
+          '-o', 'UserKnownHostsFile=' ~ hp_state ~ '/known_hosts', '-o', 'StrictHostKeyChecking=yes',
+          '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'RequestTTY=no',
+          '-p', hp_ssh_port | string] }}
+
+    - name: Find this machine's architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: hp_arch_cmd
+      changed_when: false
+
+    - name: Keep it, pick the guest's MAC and hostname
+      ansible.builtin.set_fact:
+        hp_arch: "{{ hp_arch_cmd.stdout | trim }}"
+        hp_mac: >-
+          {{ '%s:%02X:%02X:%02X' | format(hp_manifest.guest.ouis | random, 256 | random, 256 | random, 256 | random) }}
+        hp_hostname: "{{ hp_manifest.guest.hostnames | random }}"
+
+    - name: The template
+      ansible.builtin.include_tasks: template.yml
+
+    - name: Ask Proxmox for a free ID
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: GET
+        pve_path: /cluster/nextid
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        hp_vmid: "{{ pve_data | string }}"
+
+    - name: "Create the guest {{ hp_vmid }} ({{ hp_name }})"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc"
+        pve_form:
+          vmid: "{{ hp_vmid }}"
+          ostemplate: "{{ hp_template }}"
+          hostname: "{{ hp_name }}"
+          description: "Funhau5 honeypot: {{ hp_manifest.title | default(honeypot_module) }} on {{ sg_name }}"
+          pool: "{{ honeypot_pool }}"
+          unprivileged: 1
+          arch: "{{ hp_arch }}"
+          cores: "{{ hp_cores }}"
+          memory: "{{ [hp_manifest.build.memory | default(hp_memory) | int, hp_memory | int] | max }}"
+          swap: "{{ hp_manifest.guest.swap | default(0) }}"
+          rootfs: "{{ fw_vm_storage }}:{{ hp_disk_gb }}"
+          net0: >-
+            name=eth0,bridge={{ sg_bridge }},hwaddr={{ hp_mac }},ip={{ sg_guest }}/{{ segment_prefix }},gw={{ sg_fw }},firewall=0
+          nameserver: "{{ sg_fw }}"
+          searchdomain: "{{ honeypot_searchdomain }}"
+          ssh-public-keys: "{{ hp_pub_raw.content | b64decode | trim }}"
+          onboot: 0
+
+    - name: Remember that this run made it
+      ansible.builtin.set_fact:
+        hp_created: true
+
+    # Tags and nesting only once it is in the pool (as for the resolver: on
+    # create, Proxmox checks them on /vms/<id>, where the token has no rights
+    # yet). The tags are how the core finds it again.
+    - name: "Tag the guest {{ hp_vmid }} and allow nesting"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/config"
+        pve_form:
+          tags: "{{ [honeypot_tags, sg_id, honeypot_module] | join(';')
+            }}{{ (';' ~ honeypot_internet_tag) if hp_internet | bool else '' }}"
+          features: nesting=1
+
+    - name: "Created the guest"
+      ansible.builtin.debug:
+        msg: "Created {{ hp_name }}: container {{ hp_vmid }}, {{ sg_guest }} on {{ sg_name }}, MAC {{ hp_mac }}."
+      changed_when: true
+
+    - name: Open the build window
+      when: hp_manifest.build.internet | default(false) | bool
+      block:
+        - name: Out through WAN 2
+          ansible.builtin.include_tasks: _policy.yml
+          vars:
+            hp_internet: true
+
+        - name: DNS replies
+          ansible.builtin.include_tasks: _dns.yml
+          vars:
+            hp_dns_also: ["{{ sg_id }}"]
+
+    - name: Start the guest
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: start
+
+    - name: Wait for the guest's SSH server
+      ansible.builtin.wait_for:
+        host: "{{ sg_guest }}"
+        port: 22
+        timeout: "{{ honeypot_ssh_timeout }}"
+        msg: "The guest ({{ sg_guest }}) didn't answer on SSH within {{ honeypot_ssh_timeout }} seconds."
+
+    # Its host keys were made by Proxmox when it was created; they stay
+    # through the build. Saved under the alias "guest" (the port may change).
+    - name: Read the guest's SSH host keys
+      ansible.builtin.command:
+        argv: [ssh-keyscan, -T, "10", -t, ed25519, "{{ sg_guest }}"]
+      register: hp_keyscan
+      changed_when: false
+      failed_when: hp_keyscan.stdout_lines | select('match', '^[0-9.]+ ssh-ed25519 ') | list | length == 0
+
+    - name: Save the guest's SSH host key
+      ansible.builtin.copy:
+        dest: "{{ hp_state }}/known_hosts"
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ hp_keyscan.stdout_lines | select('match', '^[0-9.]+ ssh-ed25519 ')
+          | map('regex_replace', '^[0-9.]+ ', 'guest ') | join('\n') }}\n"
+
+    # SSH skips a line it can't read, then knows no key at all: check now,
+    # not 180 seconds after the build.
+    - name: Check that SSH can read the saved key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -F, guest, -f, "{{ hp_state }}/known_hosts"]
+      register: hp_known
+      changed_when: false
+      failed_when: hp_known.rc != 0 or 'ED25519' not in hp_known.stdout
+
+    - name: "Build it ({{ honeypot_module }}, as {{ honeypot_module_user }})"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: module_call.yml
+        mc_module: "{{ honeypot_module }}"
+        mc_entry: build
+        mc_timeout: "{{ hp_manifest.build.timeout | default(1800) }}"
+        mc_files:
+          - {src: "{{ hp_tmp }}/build-key", name: build-key}
+          - {src: "{{ hp_tmp }}/stream-command", name: stream-command}
+        mc_input:
+          guest:
+            address: "{{ sg_guest }}"
+            user: root
+            key_file: build-key
+            hostname: "{{ hp_hostname }}"
+          stream:
+            user: "{{ honeypot_stream_user }}"
+            authorized_key: >-
+              restrict,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command="{{ honeypot_stream_command }}"
+              {{ hp_stream_pub_raw.content | b64decode | trim }}
+            command_file: stream-command
+            command_path: "{{ honeypot_stream_command }}"
+            logs: "{{ hs_logs }}"
+            from: "{{ honeypot_main_address }}"
+            server: "{{ hp_ssh_server }}"
+            port: "{{ hp_ssh_port | int }}"
+
+    - name: Keep the build's results
+      ansible.builtin.set_fact:
+        hp_build: "{{ fw_results }}"
+
+    # The runner passes on only short plain values: a version it would refuse
+    # fails the build here, so the clean-up below undoes what was made.
+    - name: Check the build's version
+      ansible.builtin.assert:
+        that:
+          - hp_build is mapping
+          - hp_build.version | default('') | string is match('^[A-Za-z0-9.:/_-]{0,64}$')
+        fail_msg: >-
+          the module's build reported a version the core can't take (at most 64 characters,
+          only A-Z a-z 0-9 . : / _ -)
+        quiet: true
+
+    - name: "Built"
+      ansible.builtin.debug:
+        msg: "Built {{ hp_name }}: {{ hp_build.detail | default('done') }}."
+      changed_when: true
+
+    # The module removes the build key (and restarts its SSH server) a few
+    # seconds after its build: wait until the key is refused, and until the
+    # server offers nothing but keys ("Permission denied (publickey)").
+    - name: Wait until the build key is refused
+      ansible.builtin.command:
+        argv: "{{ hp_ssh + ['-i', hp_tmp ~ '/build-key', 'root@' ~ sg_guest, 'true'] }}"
+      register: hp_build_key
+      changed_when: false
+      failed_when: false
+      until: hp_build_key.rc == 255 and 'Permission denied (publickey)' in hp_build_key.stderr
+      retries: "{{ (honeypot_ssh_gone_timeout / 10) | int }}"
+      delay: 10
+
+    - name: Stop if it isn't
+      ansible.builtin.fail:
+        msg: >-
+          {{ honeypot_ssh_gone_timeout }} seconds after its build, the guest's SSH server
+          (port {{ hp_ssh_port }}) still accepts the build key, offers more than keys, or doesn't
+          answer: {{ hp_build_key.stderr | default('') | trim | truncate(200) }}
+      when: not (hp_build_key.rc == 255 and 'Permission denied (publickey)' in hp_build_key.stderr)
+
+    # Always, even without a build window: the access the manifest asks for,
+    # and no DNS replies left over from an older honeypot on this address.
+    - name: "Close the build window (internet access: {{ 'yes' if hp_internet | bool else 'no' }})"
+      ansible.builtin.include_tasks: _policy.yml
+
+    - name: DNS replies from here on
+      ansible.builtin.include_tasks: _dns.yml
+
+    - name: Shut the guest down
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: shutdown
+
+    # The build may have had more memory than the honeypot keeps (build.memory).
+    - name: "Back to {{ hp_memory }} MB of memory"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/config"
+        pve_form:
+          memory: "{{ hp_memory }}"
+      when: hp_manifest.build.memory | default(hp_memory) | int > hp_memory | int
+
+    # Only now: the build runs at full speed.
+    - name: Its interface's cap
+      ansible.builtin.include_tasks: _cap.yml
+      vars:
+        hp_cap_mbit: "{{ hp_cap }}"
+        hp_cap_node: "{{ fw_pve.PVE_NODE }}"
+
+    - name: Start it again (as it will start when enabled)
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: start
+
+    - name: The module's health check
+      ansible.builtin.include_tasks: _health.yml
+      vars:
+        hp_addr: "{{ sg_guest }}"
+
+    # As it will run: after a restart, with the guest's own firewall rules
+    # loaded (only the main server may reach its SSH server).
+    - name: Check the log stream's key
+      ansible.builtin.command:
+        argv: "{{ hp_ssh + ['-i', hp_state ~ '/stream-key', honeypot_stream_user ~ '@' ~ sg_guest, 'check'] }}"
+      register: hp_stream_check
+      changed_when: false
+      failed_when: hp_stream_check.rc != 0 or hp_stream_check.stdout | trim != 'ok ' ~ (hs_logs | length)
+
+    - name: Check that the stream key can't run anything else
+      ansible.builtin.command:
+        argv: "{{ hp_ssh + ['-i', hp_state ~ '/stream-key', honeypot_stream_user ~ '@' ~ sg_guest, 'id'] }}"
+      register: hp_stream_other
+      changed_when: false
+      failed_when: hp_stream_other.rc == 0 or hp_stream_other.stdout | length > 0
+
+    - name: "Log stream ready"
+      ansible.builtin.debug:
+        msg: >-
+          Build key refused; the stream key runs only the forced command
+          ({{ hs_logs | length }} log file{{ 's' if hs_logs | length != 1 else '' }}, port {{ hp_ssh_port }}).
+
+    - name: Shut the guest down (enabled later)
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: shutdown
+
+    # Its forwards' ports on WAN 2 (the Midway's details page), read by
+    # _wan2.yml whenever WAN 2's forwards are worked out: kept with its keys.
+    - name: Keep its forwards' ports
+      ansible.builtin.copy:
+        dest: "{{ hp_state }}/ports.json"
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ hp_ports | to_json }}\n"
+
+    # Stopped, built and checked, never exposed, the build key gone.
+    - name: Its clean backup
+      ansible.builtin.include_tasks: _backup.yml
+
+    - name: Its log folder
+      ansible.builtin.include_tasks: _logs.yml
+      vars:
+        hp_logs_segment: "{{ sg_id }}"
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'name': hp_name, 'vmid': hp_vmid | int, 'module': honeypot_module,
+          'module_version': hp_manifest.version | default('') | string,
+          'build': hp_build.version | default('') | string,
+          'segment': sg_name, 'bridge': sg_bridge, 'network': sg_net ~ '/' ~ segment_prefix | string,
+          'address': sg_guest, 'mac': hp_mac,
+          'health': {'open': hp_health.open | length, 'banners': hp_health.banners | length},
+          'stream': {'user': honeypot_stream_user, 'port': hp_ssh_port | int, 'logs': hs_logs | length},
+          'logs': hp_logs_folder, 'logs_reused': hp_logs_reused | default(false) | bool,
+          'internet': hp_internet | bool, 'cores': hp_cores | int, 'memory': hp_memory | int,
+          'disk_gb': hp_disk_gb | int, 'cap': hp_cap | int, 'backup': hp_backup.volid,
+          'backup_bytes': hp_backup.size | default(0) | int, 'state': 'stopped'} | to_json }}
+
+  rescue:
+    - name: Keep why
+      ansible.builtin.set_fact:
+        hp_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+        hp_undo: []
+
+    # Its backup before its guest: once the guest is deleted, Proxmox checks
+    # the backup's delete against /vms/<id>, where the token has no rights.
+    - name: Delete its clean backup
+      when: hp_backup.volid is defined
+      block:
+        - name: Delete it
+          ansible.builtin.include_tasks: _backup_delete.yml
+          vars:
+            hp_backups_gone: "{{ [hp_backup] }}"
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['clean backup deleted'] }}"
+      rescue:
+        - name: Couldn't delete it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['deleting its backup ' ~ hp_backup.volid ~ ' failed too, delete it in Proxmox'] }}"
+
+    - name: Delete the guest
+      when: hp_created | bool
+      block:
+        - name: "Stop the guest {{ hp_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: POST
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/stop"
+            # It may never have been started; the delete says if it's really stuck.
+            pve_allow_fail: true
+
+        - name: "Delete the guest {{ hp_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: DELETE
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['guest ' ~ hp_vmid ~ ' deleted'] }}"
+      rescue:
+        - name: Couldn't delete it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['deleting guest ' ~ hp_vmid ~ ' failed too, check it in Proxmox'] }}"
+            hp_created: still
+
+    - name: Delete the honeypot's own folder (stream key, host key)
+      ansible.builtin.file:
+        path: "{{ hp_state }}"
+        state: absent
+      when: hp_state | length > 0
+
+    - name: Delete its log folder
+      ansible.builtin.include_tasks: _logs_remove.yml
+      when: hp_logs_path | length > 0 and not hp_logs_reused | default(false) | bool
+
+    # A kept folder it was to carry on in stays kept, as it was.
+    - name: Leave the kept log folder kept
+      ansible.builtin.copy:
+        dest: "{{ hp_logs_path }}/owner.json"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ hp_logs_old_owner | to_nice_json }}"
+      when: hp_logs_path | length > 0 and hp_logs_reused | default(false) | bool
+
+    - name: Remove the segment
+      when: hp_segment_made | bool and hp_created | string != 'still'
+      block:
+        - name: Which segment
+          ansible.builtin.set_fact:
+            segment_name: "{{ sg_name }}"
+
+        - name: Remove it
+          ansible.builtin.include_role:
+            name: segment
+            tasks_from: remove.yml
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['segment ' ~ sg_name ~ ' removed'] }}"
+      rescue:
+        - name: Couldn't remove it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['removing segment ' ~ sg_name ~ ' failed too, remove it from the Midway'] }}"
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          The honeypot {{ hp_name }} wasn't created: {{ hp_error }}
+          {{ ('Undone: ' ~ hp_undo | join('; ') ~ '.') if hp_undo | length > 0 else '' }}
+
+  always:
+    - name: Delete the temporary folders (the build key with them)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ [hp_tmp, hp_fw_tmp_dir.path] }}"

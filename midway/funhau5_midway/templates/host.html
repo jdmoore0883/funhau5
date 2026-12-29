@@ -1,0 +1,108 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The Proxmox host: its figures, the back gate and its ways in through WAN 1 (T-094) and the storage ledger in full (T-075). #}
+{% extends "base.html" %}
+{% block title %}Proxmox host{% endblock %}
+{%- macro totals(s) %}
+<p class="sub">{{ s.allotted | nbytes }} set aside of {{ s.total | nbytes }}{% if s.role != 'logs' %} ({{ s.used | nbytes }} written){% else %} ({{ s.used | nbytes }} in use){% endif %}; {{ s.reserve | nbytes }} kept in reserve; <strong>{{ ([s.available, 0] | max) | nbytes }} left to allot</strong>{% if s.available < 0 %}: {{ (-s.available) | nbytes }} over{% endif %}.</p>
+{%- endmacro %}
+{% block content %}
+<section class="section">
+  <div class="section-head">
+    <h1 class="heading">Proxmox host{% if host %}: {{ host.name }}{% endif %}</h1>
+    <span class="muted">Space is counted by what is set aside, not by what is written: a guest's disk counts at its full size, a log folder at its whole limit.</span>
+  </div>
+  {%- if host %}
+  <div class="host-strip panel">
+    <div class="host-strip">
+      <div class="tile"><div class="tile-label">State</div><div class="tile-value">{{ host.state }}</div></div>
+      <div class="tile"><div class="tile-label">CPU</div><div class="tile-value num">{{ host.cpu | percent }}</div></div>
+      <div class="tile"><div class="tile-label">RAM</div><div class="tile-value num">{{ memory(host.mem_used, host.mem_total) }}</div></div>
+      <div class="tile"><div class="tile-label">Uptime</div><div class="tile-value num">{{ host.uptime | duration }}</div></div>
+    </div>
+  </div>
+  {%- elif host_error %}
+  <p class="alert" role="alert">{{ host_error }}</p>
+  {%- endif %}
+</section>
+<section class="section" id="backgate">
+  <h2 class="subheading">Back gate</h2>
+  <p class="sub">The recovery way in: the host's own address on your network, and the main server's first card. A fresh install leaves it open; closed, everything is reached through WAN 1.</p>
+  {% include "parts/backgate_switch.html" %}
+</section>
+<section class="section" id="wan1">
+  <h2 class="subheading">Through WAN 1</h2>
+  <div class="panel">
+    {%- if wan1_forwards is none %}
+    <p class="alert" role="alert">WAN 1's forwards can't be read just now.</p>
+    {%- elif wan1_forwards %}
+    <p class="sub">Ways in to the host from WAN 1{% if wan1_address %} (<span class="ip-wan1">{{ wan1_address }}</span>){% endif %}, open to anyone on WAN 1's side; the main server's desktop stays the main way to Proxmox. The host sees these connections as coming from the gatekeeper.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Forward</th><th class="num">Port on WAN 1</th><th class="num">To its port</th></tr></thead>
+        <tbody>
+          {%- for f in wan1_forwards %}
+          <tr><td>{{ f.name }}</td><td class="num">{{ f.port }}/{{ f.protocol }}</td><td class="num">{{ f.to_port }}</td></tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- else %}
+    <p class="sub">None: the host is reached only from the main server.</p>
+    {%- endif %}
+  </div>
+</section>
+{%- for s in ledger.storages %}
+<section class="section" id="storage-{{ s.name }}">
+  <h2 class="subheading">{{ s.name }}{% if s.role == 'guest' %}: guest storage{% elif s.role == 'files' %}: templates, images and backups{% endif %}</h2>
+  <div class="panel">
+    {{ totals(s) }}
+    {%- if s.role == 'files' %}<p class="sub">A folder on the host's own disk, shared with Proxmox itself: what is in use counts as set aside.</p>{% endif %}
+    {%- if s.role == 'other' %}<p class="sub">Not used by Funhau5.</p>{% endif %}
+    {%- if s.lines and s.role != 'other' %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Guest</th><th>What</th><th>Volume</th><th class="num">Size</th></tr></thead>
+        <tbody>
+          {%- for l in s.lines %}
+          <tr><td>{{ l.who or '–' }}</td><td>{{ l.what }}</td><td class="sub">{{ l.name }}</td><td class="num">{{ l.bytes | nbytes }}</td></tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+  </div>
+</section>
+{%- else %}
+<section class="section"><p class="alert" role="alert">The storages can't be read from Proxmox just now.</p></section>
+{%- endfor %}
+<section class="section" id="logs">
+  <h2 class="subheading">Log disk{% if ledger.logs and ledger.logs.storage %} (on {{ ledger.logs.storage }}){% endif %}</h2>
+  <div class="panel">
+    {%- set s = ledger.logs %}
+    {%- if s %}
+    {{ totals(s) }}
+    <p class="sub">It only grows: when a new honeypot's logs don't fit, Install grows it by the shortfall. Deleting logs frees what they had set aside, not disk.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Whose</th><th>What</th><th class="num">Logs</th><th class="num">Raw files</th><th class="num">Export cache</th><th class="num">In all</th></tr></thead>
+        <tbody>
+          {%- for l in s.lines %}
+          <tr>
+            <td>{% if l.folder and not l.folder.startswith('fw-') %}<a href="{{ url_for('main.log_page', folder=l.folder) }}">{{ l.who }}</a>{% else %}{{ l.who }}{% endif %}{% if l.folder %}<div class="sub">{{ l.folder }}</div>{% endif %}</td>
+            <td>{{ l.what }}</td>
+            <td class="num">{{ l.figure | nbytes if l.figure else '–' }}</td>
+            <td class="num">{{ l.raw | nbytes if l.raw else '–' }}</td>
+            <td class="num">{{ l.cache | nbytes if l.cache else '–' }}</td>
+            <td class="num">{{ l.bytes | nbytes }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- else %}
+    <p class="sub">The log disk isn't mounted, or can't be read.</p>
+    {%- endif %}
+  </div>
+</section>
+{% endblock %}

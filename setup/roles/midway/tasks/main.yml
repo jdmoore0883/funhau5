@@ -1,0 +1,400 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The midway section: installs the Midway, the web UI.
+#   1. users barker (the pages) and roustabout (the job worker), group midway;
+#   2. the app in /opt/funhau5/midway/ and the root runner in /opt/funhau5/bin/
+#      (root-owned, read-only), settings in /etc/funhau5/midway/, the central
+#      database's folder in /var/lib/funhau5/midway/, logs in /var/log/funhau5/;
+#      the read-only Proxmox token moved from the secrets folder to
+#      /etc/funhau5/midway/ (root:barker, 0640);
+#   3. the PAM service for the login check, the folders in /run;
+#   4. the root runner's socket (its own unit, no sudo), the two services and
+#      nginx on 443 with the main server's certificate (80 redirects to it);
+#   5. checks that the Midway answers, writes the summary.
+# Every package comes from the base section. Reruns apply everything again
+# and keep the database and the settings file.
+
+- name: Keep the summary file's name
+  ansible.builtin.set_fact:
+    midway_summary_file: "{{ funhau5_setup_dir }}/midway-summary.txt"
+
+- name: Remove the last run's Midway summary
+  ansible.builtin.file:
+    path: "{{ midway_summary_file }}"
+    state: absent
+
+- name: Check that the bundle carries the Midway
+  ansible.builtin.stat:
+    path: "{{ midway_src }}/funhau5_midway/__init__.py"
+  register: midway_src_stat
+
+- name: Stop if it doesn't
+  ansible.builtin.fail:
+    msg: The Midway is missing from {{ midway_src }} (next to the setup folder).
+  when: not midway_src_stat.stat.exists
+
+- name: Check for the base section's packages and certificate
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/bin/gunicorn
+    - /usr/sbin/nginx
+    - /usr/bin/bsdtar
+    - "{{ midway_htmx_file }}"
+    - "{{ midway_dygraphs_file }}"
+    - "{{ base_cert_file }}"
+    - "{{ base_cert_key }}"
+  register: midway_needs
+
+- name: Stop if any is missing
+  ansible.builtin.fail:
+    msg: >-
+      Missing: {{ midway_needs.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      Run the base section first: setup.sh --tags base,midway
+  when: midway_needs.results | rejectattr('stat.exists') | list | length > 0
+
+# ---------------------------------------------------------------- users
+
+- name: Add the shared group
+  ansible.builtin.group:
+    name: "{{ midway_group }}"
+    system: true
+
+- name: Add the users' own groups
+  ansible.builtin.group:
+    name: "{{ item }}"
+    system: true
+  loop:
+    - "{{ midway_web_user }}"
+    - "{{ midway_worker_user }}"
+
+- name: Add the users (no login, no home)
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    group: "{{ item.name }}"
+    groups: ["{{ midway_group }}"]
+    append: true
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    comment: "{{ item.comment }}"
+  loop:
+    - name: "{{ midway_web_user }}"
+      comment: Funhau5 Midway (web UI)
+    - name: "{{ midway_worker_user }}"
+      comment: Funhau5 Midway job worker
+
+- name: Let nginx reach the Midway's socket (barker's group)
+  ansible.builtin.user:
+    name: "{{ midway_nginx_user }}"
+    groups: ["{{ midway_web_user }}"]
+    append: true
+  register: midway_nginx_member
+
+# ---------------------------------------------------------------- files
+
+- name: Add the Midway's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group | default(omit) }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /opt/funhau5, group: root, mode: "0755"}
+    - {path: "{{ midway_bin_dir }}", group: root, mode: "0755"}
+    - {path: "{{ midway_app_dir }}", group: root, mode: "0755"}
+    - {path: "{{ midway_etc_dir }}", group: "{{ midway_group }}", mode: "0750"}
+    - {path: "{{ midway_etc_dir }}/themes", group: "{{ midway_group }}", mode: "0750"}
+    - {path: /var/lib/funhau5, group: root, mode: "0755"}
+    # setgid: the database's files keep the shared group, whoever makes them.
+    - {path: "{{ midway_data_dir }}", group: "{{ midway_group }}", mode: "2770"}
+    # Its group is the logs section's (the parser reads the firewall's log
+    # there): left as it is, so a rerun of this section alone keeps it.
+    - {path: "{{ midway_log_dir }}", mode: "0750"}
+
+# Outside the data folder (which the shared group can write): nobody but root
+# can put something else in its place.
+- name: Add the folder for uploaded packages (barker's alone)
+  ansible.builtin.file:
+    path: "{{ midway_uploads_dir }}"
+    state: directory
+    owner: "{{ midway_web_user }}"
+    group: "{{ midway_web_user }}"
+    mode: "0700"
+
+# The host made it as root before the Midway could ask anything (T-094 B2b):
+# made barker's here, so the Midway can write its requests; root on the host
+# still writes state.json.
+- name: Add the folder for the back gate's requests (barker's)
+  ansible.builtin.file:
+    path: "{{ midway_host_dir }}"
+    state: directory
+    owner: "{{ midway_web_user }}"
+    group: "{{ midway_web_user }}"
+    mode: "0755"
+
+# Older Midways made the database read-only for the group (0640), which
+# locked out whichever user hadn't made it. The Midway now makes it 0660.
+- name: Find the database's files
+  ansible.builtin.find:
+    paths: "{{ midway_data_dir }}"
+    patterns: "funhau5.db*"
+  register: midway_db_files
+
+- name: Let the shared group write them
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    group: "{{ midway_group }}"
+    mode: "0660"
+  loop: "{{ midway_db_files.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the app
+  ansible.builtin.copy:
+    src: "{{ midway_src }}/"
+    dest: "{{ midway_app_dir }}/"
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+  register: midway_app
+
+- name: Find the files in the bundle
+  ansible.builtin.find:
+    paths: "{{ midway_src }}"
+    recurse: true
+    hidden: true
+  register: midway_src_files
+
+- name: Find the installed files
+  ansible.builtin.find:
+    paths: "{{ midway_app_dir }}"
+    recurse: true
+    hidden: true
+  register: midway_dest_files
+
+- name: Remove files the Midway no longer has
+  ansible.builtin.file:
+    path: "{{ midway_app_dir }}/{{ item }}"
+    state: absent
+  loop: >-
+    {{ midway_dest_files.files | map(attribute='path')
+       | map('regex_replace', '^' ~ (midway_app_dir | regex_escape) ~ '/', '') | list
+       | difference(midway_src_files.files | map(attribute='path')
+       | map('regex_replace', '^' ~ (midway_src | regex_escape) ~ '/', '') | list) }}
+  register: midway_removed
+
+- name: Install the root runner
+  ansible.builtin.copy:
+    src: "{{ midway_src }}/runner/funhau5-run"
+    dest: "{{ midway_runner }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the settings file (once; kept on reruns)
+  ansible.builtin.template:
+    src: midway.env.j2
+    dest: "{{ midway_env_file }}"
+    owner: root
+    group: "{{ midway_group }}"
+    mode: "0640"
+    force: false
+  register: midway_env
+
+# The read-only Proxmox token: Stage 1 writes it to the secrets folder, as
+# barker doesn't exist on first boot. Moved once; later runs find it in place.
+- name: Look for the read-only Proxmox token from Stage 1
+  ansible.builtin.stat:
+    path: "{{ midway_readonly_handover }}"
+  register: midway_readonly_new
+
+- name: Move the read-only Proxmox token to the Midway's folder
+  when: midway_readonly_new.stat.exists
+  block:
+    - name: Copy the read-only Proxmox token (readable by barker only)
+      ansible.builtin.copy:
+        src: "{{ midway_readonly_handover }}"
+        dest: "{{ midway_readonly_file }}"
+        remote_src: true
+        owner: root
+        group: "{{ midway_web_user }}"
+        mode: "0640"
+      no_log: true
+
+    - name: Delete Stage 1's copy
+      ansible.builtin.file:
+        path: "{{ midway_readonly_handover }}"
+        state: absent
+
+- name: Look for the read-only Proxmox token
+  ansible.builtin.stat:
+    path: "{{ midway_readonly_file }}"
+  register: midway_readonly
+
+- name: Keep the read-only Proxmox token readable by barker only
+  ansible.builtin.file:
+    path: "{{ midway_readonly_file }}"
+    owner: root
+    group: "{{ midway_web_user }}"
+    mode: "0640"
+  when: midway_readonly.stat.exists
+
+# Older Midways reached the runner through sudo; it has its own socket now.
+- name: Remove the old sudo rules
+  ansible.builtin.file:
+    path: /etc/sudoers.d/funhau5-midway
+    state: absent
+
+- name: Add the PAM service for the login check
+  ansible.builtin.copy:
+    src: funhau5-midway.pam
+    dest: /etc/pam.d/funhau5-midway
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Rotate Funhau5's logs
+  ansible.builtin.copy:
+    src: logrotate
+    dest: /etc/logrotate.d/funhau5
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Add the folders in /run (at every boot)
+  ansible.builtin.template:
+    src: tmpfiles.conf.j2
+    dest: /etc/tmpfiles.d/funhau5-midway.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Make the folders in /run now
+  ansible.builtin.command:
+    argv: [systemd-tmpfiles, --create, /etc/tmpfiles.d/funhau5-midway.conf]
+  changed_when: false
+  when: not ansible_check_mode
+
+# ---------------------------------------------------------------- services
+
+- name: Add the root runner's socket and its service
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - funhau5-run.socket
+    - funhau5-run@.service
+  register: midway_runner_units
+
+- name: Start the runner's socket (restarted when it changed)
+  ansible.builtin.systemd_service:
+    name: funhau5-run.socket
+    enabled: true
+    daemon_reload: true
+    state: "{{ 'restarted' if midway_runner_units.changed else 'started' }}"
+  when: not ansible_check_mode
+
+- name: Add the services
+  ansible.builtin.template:
+    src: "{{ item }}.service.j2"
+    dest: "/etc/systemd/system/{{ item }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - funhau5-midway
+    - funhau5-worker
+  register: midway_units
+
+- name: Start the services (restarted when anything changed)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: true
+    state: "{{ 'restarted' if (midway_app.changed or midway_removed.changed or midway_units.changed or midway_env.changed) else 'started' }}"
+  loop:
+    - funhau5-midway
+    - funhau5-worker
+  when: not ansible_check_mode
+
+- name: Add nginx's site for the Midway
+  ansible.builtin.template:
+    src: nginx-site.j2
+    dest: /etc/nginx/sites-available/funhau5-midway
+    owner: root
+    group: root
+    mode: "0644"
+  register: midway_site
+
+- name: Turn the site on
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/funhau5-midway
+    dest: /etc/nginx/sites-enabled/funhau5-midway
+    state: link
+  register: midway_site_link
+  when: not ansible_check_mode
+
+# Debian's welcome site also claims port 80 as the default; ours redirects it
+# to HTTPS (T-094). Only the link goes: the package keeps its own file.
+- name: Turn off Debian's default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  register: midway_default_site
+
+- name: Check nginx's settings
+  ansible.builtin.command:
+    argv: [nginx, -t, -q]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Reload nginx (restarted when its user joined a group)
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: >-
+      {{ 'restarted' if midway_nginx_member.changed
+         else 'reloaded' if (midway_site.changed or midway_site_link.changed
+                               or midway_default_site.changed) else 'started' }}
+  when: not ansible_check_mode
+
+# ---------------------------------------------------------------- check
+
+# Our own service on this machine: the certificate is checked by the people
+# who log in (its fingerprint is in the summary), not here.
+- name: Wait for the Midway's login page
+  ansible.builtin.uri:
+    url: https://127.0.0.1/login
+    validate_certs: false
+    return_content: true
+  register: midway_page
+  until: midway_page.status | default(0) == 200 and 'The Funhau5 - Midway' in midway_page.content | default('')
+  retries: 15
+  delay: 2
+  when: not ansible_check_mode
+
+- name: Write the Midway summary
+  ansible.builtin.copy:
+    dest: "{{ midway_summary_file }}"
+    owner: "{{ funhau5_operator }}"
+    mode: "0644"
+    content: |
+      Midway (web UI): https://{{ midway_address }}/ (from this VM also https://localhost/)
+        Log in as ringmaster with this VM's password. The certificate is the
+        main server's own (fingerprint above).
+        Logs: {{ midway_log_dir }}/ (midway.log, worker.log, runner.log)
+      {% if midway_readonly.stat.exists %}
+        Read-only Proxmox token: {{ midway_readonly_file }}
+      {% else %}
+        Read-only Proxmox token: missing. The Midway can't show the firewall's
+        or the host's figures. Build the base VM again with the latest Stage 1.
+      {% endif %}

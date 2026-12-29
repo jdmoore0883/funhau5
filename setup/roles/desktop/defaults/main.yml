@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The desktop section (T-083): the operator's desktop on the main server,
+# over RDP, run last. Firefox ESR is the browser (user's choice, 2026-12-09).
+
+# Debian packages, without recommends: xrdp with a bare XFCE (Stage 1 used to
+# install these), Firefox and a text editor.
+desktop_packages:
+  - xrdp
+  - xorgxrdp
+  - xfce4
+  - xfce4-terminal
+  - dbus-x11
+  - firefox-esr
+  - mousepad
+# The desktop session xrdp starts (the x-session-manager alternative).
+desktop_session: /usr/bin/xfce4-session
+
+# Browsers installed without recommends may find no fonts at all.
+desktop_fallback_font: fonts-dejavu-core
+
+# How long apt waits for its lock (the daily apt jobs may hold it).
+desktop_apt_lock_timeout: 600
+
+# Firefox's policy file: bookmarks and home page for every user. Written to
+# both folders until the main server shows which one Debian's firefox-esr
+# reads (about:policies); the unused one is then dropped.
+desktop_firefox_policy_dirs:
+  - /etc/firefox/policies
+  - /etc/firefox-esr/policies
+desktop_firefox_folder: Funhau5
+# The Midway at the main server's LAN 1 address: the name its certificate
+# carries (localhost isn't in it).
+desktop_firefox_midway_url: "https://{{ base_cert_address }}/"
+# The firewall's web UI on its transit address, through the gatekeeper (the
+# firewall role's firewall_transit_fw), and the gatekeeper's (LuCI) on LAN 1
+# (firewall_lan1_fw).
+desktop_firefox_firewall_url: https://198.19.255.250/
+desktop_firefox_gatekeeper_url: https://203.0.113.1/
+desktop_firefox_project_links:
+  - name: Funhau5 on GitHub
+    url: https://github.com/jdmoore0883/funhau5
+  - name: Issues
+    url: https://github.com/jdmoore0883/funhau5/issues
+# Certificates Firefox trusts (the Certificates policy, a trial: Firefox may
+# not accept a self-signed CA:FALSE certificate as an authority). Public
+# copies only, readable by everyone, as Firefox reads them as the user. This
+# section adds main.crt; the firewall section adds firewall.crt,
+# gatekeeper.crt and proxmox.crt. Firefox skips a file that isn't there yet.
+desktop_firefox_cert_dir: /etc/funhau5/browser
+desktop_firefox_certs: [main.crt, firewall.crt, gatekeeper.crt, proxmox.crt]
+# Stage 1's Proxmox token file: only PVE_HOST and PVE_PORT are read from it.
+desktop_pve_file: /etc/funhau5/secrets/proxmox-token

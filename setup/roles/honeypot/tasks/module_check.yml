@@ -1,0 +1,65 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Before a module is added (an upload) or removed: is its manifest good, and
+# is any honeypot made from it? Nothing is changed. Started by honeypot.yml
+# for the Midway's root runner (actions module_add and module_remove), which
+# has already refused a manifest that holds a template: Ansible would run it.
+# In:  honeypot_module; honeypot_module_dir, the folder of the new module
+#      (left out: only look for its honeypots).
+# Out: <honeypot_out>/result.json {module, used_by: the honeypots' names}.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_module | default('') is match('^honeypot_[a-z0-9_]{1,40}$')
+      - honeypot_module_dir | default('') is match('^(/[A-Za-z0-9._/-]+)?$')
+    fail_msg: honeypot_module must be a honeypot module's name; honeypot_module_dir, if given, a folder.
+    quiet: true
+
+- name: Its manifest
+  when: honeypot_module_dir | default('') | length > 0
+  block:
+    - name: Read it
+      ansible.builtin.include_vars:
+        file: "{{ honeypot_module_dir }}/manifest.yml"
+        name: hp_manifest
+
+    - name: Check it
+      ansible.builtin.include_tasks: _manifest.yml
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_fw_tmp_dir
+
+- name: Look for honeypots made from it
+  block:
+    - name: Keep the folder
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypots there
+      ansible.builtin.include_tasks: _find.yml
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'module': honeypot_module,
+          'used_by': hp_guests | selectattr('tags', 'search', '(^|;)' ~ honeypot_module ~ '(;|$)')
+          | map(attribute='name', default='unnamed') | list} | to_json }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_fw_tmp_dir.path }}"
+        state: absent

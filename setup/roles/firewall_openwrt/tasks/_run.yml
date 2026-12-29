@@ -1,0 +1,53 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): run one entry point in files/openwrt-uci.py
+# with the core's input, and keep its answer.
+# In:  ow_entry (the entry point), ow_args (optional: more arguments).
+# Out: ow_out (the handover's out/ folder), ow_result (the helper's answer).
+# The input goes to the helper as a private JSON file in the handover folder
+# (it holds password hashes for build), deleted again afterwards.
+
+- name: Check the core's input
+  ansible.builtin.assert:
+    that:
+      - funhau5_input is mapping
+      - funhau5_input.segments | default(none) is sequence
+      - funhau5_input.api.key_file is defined or ow_entry == 'build'
+      - funhau5_input.api.certificate_file is defined or ow_entry == 'build'
+    fail_msg: The core's input for this entry point is incomplete.
+    quiet: true
+
+- name: Keep the folders
+  ansible.builtin.set_fact:
+    ow_out: "{{ funhau5_handover }}/out"
+    ow_input_file: "{{ funhau5_handover }}/home/openwrt-input.json"
+
+- name: Hand the input to the helper
+  ansible.builtin.copy:
+    dest: "{{ ow_input_file }}"
+    mode: "0600"
+    content: "{{ funhau5_input | to_json }}"
+  no_log: true
+
+- name: "Run the helper: {{ ow_entry }}"
+  ansible.builtin.command:
+    argv: "{{ [openwrt_python, openwrt_helper, ow_entry, ow_input_file] + (ow_args | default([])) }}"
+  register: ow_run
+  changed_when: false
+  failed_when: false
+
+- name: Delete the input file
+  ansible.builtin.file:
+    path: "{{ ow_input_file }}"
+    state: absent
+
+- name: Stop if the helper failed
+  ansible.builtin.fail:
+    msg: "{{ ow_run.stderr | default('', true) | trim | default('openwrt-uci.py ' ~ ow_entry ~ ' failed', true) }}"
+  when: ow_run.rc != 0
+
+- name: Keep its answer
+  ansible.builtin.set_fact:
+    ow_result: "{{ ow_run.stdout | from_json }}"

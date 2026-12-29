@@ -1,0 +1,15 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The front page's address bar, under the masthead: the management IP (WAN 1),
+    then the honeypot IP (WAN 2), one column each: label, IP, MAC, WAN.
+    Polls itself every 5 seconds. #}
+<div class="addresses" hx-get="{{ url_for('main.addresses_part') }}" hx-trigger="every 5s" hx-swap="outerHTML">
+  {%- for w in data.wans %}
+  <span class="address">
+    <span class="tile-label">{{ 'Management IP' if w.name == 'wan1' else 'Honeypot IP' }}</span>
+    <span class="address-value{% if w.address %} ip-{{ w.name }}{% endif %}">{{ w.address or '–' }}</span>
+    <span class="address-mac">{{ w.mac or 'MAC not known' }}</span>
+    <span class="sub">{{ w.title }}{% if w.mode %} · {{ 'DHCP' if w.mode == 'dhcp' else 'static' }}{% endif %}</span>
+  </span>
+  {%- endfor %}
+</div>

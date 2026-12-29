@@ -1,0 +1,57 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-repos: run once by Funhau5's Rollout (not installed). Switches the
+# Proxmox host to the free "no-subscription" package repository: disables
+# every enterprise entry (deb822 files get "Enabled: no", old one-line files
+# have the line commented out), adds the pve-no-subscription entry (and a
+# Ceph one if an enterprise Ceph entry was configured), then runs apt-get
+# update (no upgrade). Safe to run again: it changes only what is missing.
+
+set -Eeuo pipefail
+export LC_ALL=C
+readonly APT_DIR=/etc/apt/sources.list.d
+readonly KEYRING=/usr/share/keyrings/proxmox-archive-keyring.gpg
+
+[[ $EUID -eq 0 ]] || { echo "Run it as root." >&2; exit 1; }
+codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+[[ -n $codename ]] || { echo "Could not read the Debian release name from /etc/os-release." >&2; exit 1; }
+
+for f in "$APT_DIR"/*.sources; do
+  [[ -f $f ]] || continue
+  # Skip files with no enterprise entry left to disable.
+  awk 'BEGIN { RS = "" } /enterprise\.proxmox\.com/ && !/Enabled:[ \t]*(no|false)/ { n = 1 } END { exit !n }' "$f" || continue
+  awk 'BEGIN { RS = ""; ORS = "\n\n" }
+    /enterprise\.proxmox\.com/ {
+      if (/Enabled:/) gsub(/Enabled:[ \t]*[A-Za-z]+/, "Enabled: no")
+      else $0 = $0 "\nEnabled: no"
+    }
+    { print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  echo "Disabled the enterprise entries in $f"
+done
+for f in "$APT_DIR"/*.list; do
+  if [[ ! -f $f ]] || ! grep -Eq '^[[:space:]]*deb .*enterprise\.proxmox\.com' "$f"; then continue; fi
+  sed -i -E 's/^([[:space:]]*deb .*enterprise\.proxmox\.com)/# \1/' "$f"
+  echo "Commented out the enterprise lines in $f"
+done
+
+if ! grep -qs 'pve-no-subscription' "$APT_DIR"/*.sources "$APT_DIR"/*.list; then
+  if [[ -s $APT_DIR/proxmox.sources ]]; then printf '\n' >>"$APT_DIR/proxmox.sources"; fi
+  printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nComponents: pve-no-subscription\nSigned-By: %s\n' \
+    "$codename" "$KEYRING" >>"$APT_DIR/proxmox.sources"
+  echo "Added the pve-no-subscription entry to $APT_DIR/proxmox.sources"
+fi
+# Ceph: only if an enterprise Ceph entry was configured (e.g. ceph-squid).
+ceph=$(sed -n 's|.*enterprise\.proxmox\.com/debian/\(ceph-[a-z]*\).*|\1|p' "$APT_DIR"/*.sources "$APT_DIR"/*.list 2>/dev/null | head -n1) || true
+if [[ -n $ceph ]] && ! grep -qs "download\.proxmox\.com/debian/$ceph" "$APT_DIR"/*.sources "$APT_DIR"/*.list; then
+  printf '\nTypes: deb\nURIs: http://download.proxmox.com/debian/%s\nSuites: %s\nComponents: no-subscription\nSigned-By: %s\n' \
+    "$ceph" "$codename" "$KEYRING" >>"$APT_DIR/ceph.sources"
+  echo "Added the Ceph no-subscription entry to $APT_DIR/ceph.sources"
+fi
+echo "Running apt-get update ..."
+if apt-get update -qq; then
+  echo "apt-get update done."
+else
+  echo "WARNING: apt-get update reported errors; check the repositories (Datacenter > node > Updates > Repositories)."
+fi

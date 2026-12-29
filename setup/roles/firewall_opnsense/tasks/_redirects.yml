@@ -1,0 +1,58 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by _policy.yml): the segment's redirects
+# as port forwards on its interface (group "Funhau5 <SEGMENT>" in the port
+# forwards), in the core's order. A segment without redirects only has an
+# old group removed, if this OPNsense has a port forward API at all (so
+# segments without redirects don't depend on it). Nothing is applied here.
+# In:  opn_pol_seg, opn_seg_idents, opn_pol_nat (from _policy.yml).
+# Out: opn_pol_changed, opn_pol_detail (as _rules_sync.yml).
+
+- name: The port forward API's fields
+  ansible.builtin.include_tasks: _dnat_fields.yml
+  vars:
+    opn_dnat_required: "{{ opn_pol_nat | length > 0 }}"
+
+- name: Bring the redirects in step
+  when: opn_dnat_ok | bool
+  block:
+    - name: The redirects as port forwards
+      ansible.builtin.set_fact:
+        opn_redir_out: "{{ opn_redir_text }}"
+      vars:
+        opn_redir_text: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for n in opn_pol_nat -%}
+          {%- set nat = {opn_dnat.iface: opn_seg_idents[opn_pol_seg], opn_dnat.ipproto: 'inet',
+            opn_dnat.proto: opn_dnat.protos[n.proto | lower] | default(n.proto),
+            opn_dnat.src: n.src, opn_dnat.dst: n.dst, opn_dnat.dstport: n.port,
+            opn_dnat.target: n.target, opn_dnat.tport: n.port, 'name': n.name} -%}
+          {%- set notf = ['source_not', 'source.not'] | select('in', opn_dnat.fields) | first | default('') -%}
+          {%- if n.srcneg and notf != '' -%}{%- set nat = nat | combine({notf: '1'}) -%}{%- endif -%}
+          {%- if opn_dnat.enabled == 'enabled' -%}{%- set nat = nat | combine({'enabled': '1'}) -%}
+          {%- elif opn_dnat.enabled == 'disabled' -%}{%- set nat = nat | combine({'disabled': '0'}) -%}{%- endif -%}
+          {%- if opn_dnat.log != '' -%}{%- set nat = nat | combine({opn_dnat.log: '1'}) -%}{%- endif -%}
+          {%- set ns.out = ns.out + [nat] -%}
+          {%- endfor -%}
+          JSON:{{ ns.out | to_json }}
+
+    - name: Stop if a redirect from "everything but" an address can't be written
+      ansible.builtin.fail:
+        msg: >-
+          A redirect on segment {{ opn_pol_seg }} has a "!" source, which this OPNsense's port
+          forward API can't take (fields: {{ opn_dnat.fields | join(', ') }}).
+      when: >-
+        opn_pol_nat | selectattr('srcneg') | list | length > 0
+        and ['source_not', 'source.not'] | select('in', opn_dnat.fields) | list | length == 0
+
+    - name: "Sync the redirects for segment {{ opn_pol_seg | upper }}"
+      ansible.builtin.include_tasks: _rules_sync.yml
+      vars:
+        opn_sync_api: d_nat
+        opn_sync_descr: "{{ opn_dnat.descr }}"
+        opn_sync_seq: "{{ opn_dnat.seq }}"
+        opn_sync_group: "{{ opn_pol_seg | upper }}"
+        opn_sync_base: "{{ 10000 + (funhau5_input.segments | selectattr('name', 'equalto', opn_pol_seg) | map(attribute='nic') | first | int) * 100 }}"
+        opn_sync_rules: "{{ opn_redir_out[5:] | from_json }}"

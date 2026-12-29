@@ -1,0 +1,132 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point build: OPNsense's first-boot files from the core's neutral
+# description. A FreeBSD cloud image boots with a seed ISO (label cidata) that
+# FreeBSD's nuageinit reads: DHCP on WAN, our config.xml put in /conf,
+# FreeBSD's default user removed, then opnsense-bootstrap, which turns it into
+# OPNsense and reboots. Leaves out/seed.iso and out/results.yml.
+# In (from the core): funhau5_input (firewall, segments, forwards, logins,
+# api, files) and in/web.crt, in/web.key (the web UI's certificate).
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check what build needs
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.firewall.name is match('^[a-z0-9-]+$')
+      - funhau5_input.logins.root_hash is match('^[$][56][$]')
+      - funhau5_input.logins.operator.name is match('^[a-z_][a-z0-9_-]*$')
+      - funhau5_input.logins.operator.hash is match('^[$][56][$]')
+      - funhau5_input.api.secret_hash is match('^[$][56][$]')
+      - opn_uplink.address | default('') is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}$')
+      - opn_uplink.prefix | default(0) | int in range(1, 31)
+      - opn_uplink.gateway | default('') is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}$')
+      - opn_hp_uplink is none or opn_hp_uplink.address == 'dhcp'
+      - opn_mgmt is none
+      - funhau5_input.api.from | default('') is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}$')
+      - funhau5_input.forwards | default([]) | length == 0
+    fail_msg: >-
+      The core's input for build is incomplete, or asks for something this module
+      can't do (since T-071: the uplink by a static address with a gateway, WAN 2 by
+      DHCP, no management segment, the API's caller in api.from, no forwards).
+    quiet: true
+
+- name: Keep OPNsense's names for the NICs
+  ansible.builtin.set_fact:
+    opn_wan_if: "vtnet{{ opn_uplink.nic | int }}"
+    opn_wan2_if: "{{ ('vtnet' ~ (opn_hp_uplink.nic | int)) if opn_hp_uplink is not none else '' }}"
+    opn_work: "{{ funhau5_handover }}/work"
+
+- name: Add a work folder
+  ansible.builtin.file:
+    path: "{{ opn_work }}/seed"
+    state: directory
+    mode: "0700"
+
+- name: Download opnsense-bootstrap
+  ansible.builtin.get_url:
+    url: "{{ opnsense_bootstrap_url }}"
+    dest: "{{ opn_work }}/opnsense-bootstrap.sh"
+    mode: "0600"
+    timeout: 60
+
+- name: Read opnsense-bootstrap
+  ansible.builtin.slurp:
+    src: "{{ opn_work }}/opnsense-bootstrap.sh"
+  register: opn_bootstrap
+
+- name: Check that it looks right
+  ansible.builtin.assert:
+    that: "'opnsense-update' in (opn_bootstrap.content | b64decode)"
+    fail_msg: "The downloaded opnsense-bootstrap ({{ opnsense_bootstrap_url }}) doesn't look right."
+    quiet: true
+
+- name: Read the web UI's certificate and key
+  ansible.builtin.slurp:
+    src: "{{ opn_in }}/{{ item }}"
+  loop:
+    - "{{ funhau5_input.files.certificate }}"
+    - "{{ funhau5_input.files.private_key }}"
+  register: opn_cert
+  no_log: true
+
+- name: Pick the references config.xml needs
+  ansible.builtin.set_fact:
+    opn_cert_ref: "{{ '%013x' | format(4503599627370495 | random) }}"
+    opn_seed: "{{ '%016x' | format(18446744073709551615 | random) }}"
+
+- name: Write config.xml
+  ansible.builtin.template:
+    src: config.xml.j2
+    dest: "{{ opn_work }}/config.xml"
+    mode: "0600"
+  no_log: true
+
+- name: Read config.xml
+  ansible.builtin.slurp:
+    src: "{{ opn_work }}/config.xml"
+  register: opn_config
+  no_log: true
+
+- name: Write the first-boot settings (user-data, meta-data)
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ opn_work }}/seed/{{ item }}"
+    mode: "0600"
+  loop: [user-data, meta-data]
+  no_log: true
+
+- name: Build the seed ISO
+  ansible.builtin.command:
+    argv: [xorriso, -as, mkisofs, -quiet, -o, "{{ opn_out }}/seed.iso", -V, cidata, -J, -R,
+           "{{ opn_work }}/seed/user-data", "{{ opn_work }}/seed/meta-data"]
+  changed_when: true
+
+- name: Delete the work folder
+  ansible.builtin.file:
+    path: "{{ opn_work }}"
+    state: absent
+
+- name: Checksum the seed ISO
+  ansible.builtin.stat:
+    path: "{{ opn_out }}/seed.iso"
+    checksum_algorithm: sha512
+  register: opn_iso
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: |
+      # Results of firewall_opnsense build.
+      files:
+        - name: seed.iso
+          content: iso
+          attach: cdrom
+          sha512: {{ opn_iso.stat.checksum }}
+          secret: true
+      vm_settings: {}
+      requests: []

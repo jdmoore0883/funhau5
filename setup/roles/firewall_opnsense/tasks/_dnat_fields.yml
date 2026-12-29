@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): OPNsense's own names for a port forward's
+# (destination NAT's) fields, read from its API; the first name it knows is
+# used. In:  opn_dnat_required (default true: stop if there is no port
+#      forward API; false: just say so).
+# Out: opn_dnat_ok, opn_dnat (field names: descr, seq, src, dst, dstport,
+#      target, tport, iface, proto, ipproto, enabled; log: its log field's
+#      name, '' if it has none; protos: the protocol field's choices, lower
+#      case to OPNsense's own spelling).
+
+- name: Ask OPNsense which fields a port forward has
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: firewall/d_nat/get_rule
+
+- name: Is there a port forward API?
+  ansible.builtin.set_fact:
+    opn_dnat_ok: "{{ opn_status | int == 200 and opn_json.rule is defined }}"
+
+- name: Stop if this OPNsense has no port forward API
+  ansible.builtin.fail:
+    msg: >-
+      The firewall has no port forward (destination NAT) API (answer {{ opn_status }}); this module
+      needs OPNsense 26.7 or later.
+  when: not opn_dnat_ok | bool and opn_dnat_required | default(true) | bool
+
+# OPNsense's own names for the fields, read from its answer; the first name
+# it knows is used. OPNsense 26.7 nests source and destination (network,
+# port, not): those are named "source.network" and so on here, and sent
+# nested (_rule_add.yml). A field offering choices (e.g. interface) comes as
+# a mapping of its options and keeps its own name.
+- name: Pick the port forward's fields
+  when: opn_dnat_ok | bool
+  ansible.builtin.set_fact:
+    opn_dnat: >-
+      {%- set ns0 = namespace(keys=[]) -%}
+      {%- for k, v in opn_json.rule.items() -%}
+      {%- set options = v is mapping and v | length > 0
+        and v.values() | select('mapping') | selectattr('selected', 'defined') | list | length == v | length -%}
+      {%- set ns0.keys = ns0.keys + ([k] if v is not mapping or options
+        else v.keys() | map('regex_replace', '^', k ~ '.') | list) -%}
+      {%- endfor -%}
+      {%- set keys = ns0.keys -%}
+      {%- set ns = namespace(m={}, missing=[]) -%}
+      {%- for want, names in {
+        'descr': ['description', 'descr'], 'seq': ['sequence', ''],
+        'src': ['source_net', 'source.network', 'src_net'],
+        'dst': ['destination_net', 'destination.network', 'dst_net'],
+        'dstport': ['destination_port', 'destination.port', 'dst_port'],
+        'target': ['target', 'redirect_target'],
+        'tport': ['local_port', 'local-port', 'target_port', 'redirect_target_port'],
+        'iface': ['interface'], 'proto': ['protocol'], 'ipproto': ['ipprotocol']}.items() -%}
+      {%- set found = names | select('in', keys + ['']) | first | default(none) -%}
+      {%- if found is none -%}{%- set ns.missing = ns.missing + [want] -%}{%- else -%}{%- set ns.m = ns.m | combine({want: found}) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- set po = opn_json.rule.protocol | default({}) -%}
+      {%- set protos = dict(po.keys() | map('lower') | zip(po.keys())) if po is mapping else {} -%}
+      {{ ns.m | combine({'protos': protos, 'missing': ns.missing, 'enabled': 'enabled' if 'enabled' in keys
+        else ('disabled' if 'disabled' in keys else ''), 'log': 'log' if 'log' in keys else '', 'fields': keys}) }}
+
+- name: Stop if the port forward API has fields this module doesn't know
+  ansible.builtin.fail:
+    msg: >-
+      The firewall's port forward API has no fields this module knows for
+      {{ opn_dnat.missing | join(', ') }} (fields: {{ opn_dnat.fields | join(', ') }}).
+  when: opn_dnat_ok | bool and opn_dnat.missing | length > 0

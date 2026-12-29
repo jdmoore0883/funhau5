@@ -1,0 +1,34 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The module's health check, run from the main server once the guest is up:
+# every port in the manifest's health.tcp_ports accepts a connection, and at
+# least health.banners of them send something. Retried while the guest's
+# service starts. In: hp_addr, hp_manifest. Out: hp_health (open, closed,
+# banners: lists of ports).
+
+- name: Health check
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/bin/python3', role_path ~ '/files/tcp-check.py', hp_addr,
+      hp_manifest.health.timeout | default(10) | string]
+      + (hp_manifest.health.tcp_ports | map('string') | list) }}
+  register: hp_health_cmd
+  changed_when: false
+  until: >-
+    hp_health_cmd.rc == 0
+    and (hp_health_cmd.stdout | from_json).closed | length == 0
+    and (hp_health_cmd.stdout | from_json).banners | length >= hp_manifest.health.banners | default(1) | int
+  retries: "{{ (honeypot_health_wait / 10) | int }}"
+  delay: 10
+
+- name: Keep the health check's answer
+  ansible.builtin.set_fact:
+    hp_health: "{{ hp_health_cmd.stdout | from_json }}"
+
+- name: "Health check passed"
+  ansible.builtin.debug:
+    msg: >-
+      Health check passed: {{ hp_health.open | length }} of {{ hp_manifest.health.tcp_ports | length }} ports open,
+      {{ hp_health.banners | length }} sent a banner.

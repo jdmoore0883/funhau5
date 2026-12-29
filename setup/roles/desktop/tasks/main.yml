@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The desktop section (T-083), run last: xrdp with a bare XFCE as the
+# session, Firefox with its bookmarks and policies, a font if none is there,
+# and the polkit rule against colord pop-ups over RDP. The operator logs in
+# over RDP with the main server's password.
+
+- name: Install the desktop
+  ansible.builtin.apt:
+    name: "{{ desktop_packages }}"
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: "{{ desktop_apt_lock_timeout }}"
+
+- name: Read the desktop session in use
+  ansible.builtin.command:
+    argv: [update-alternatives, --query, x-session-manager]
+  register: desktop_session_query
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Make XFCE the desktop session
+  ansible.builtin.command:
+    argv: [update-alternatives, --set, x-session-manager, "{{ desktop_session }}"]
+  when: "('Value: ' ~ desktop_session) not in desktop_session_query.stdout"
+  changed_when: true
+
+- name: Look for fonts
+  ansible.builtin.command: fc-list
+  register: desktop_fonts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install a font (none found)
+  ansible.builtin.apt:
+    name: "{{ desktop_fallback_font }}"
+    install_recommends: false
+    lock_timeout: "{{ desktop_apt_lock_timeout }}"
+  when: desktop_fonts.stdout | trim | length == 0
+
+- name: Set up Firefox (bookmarks, home page)
+  ansible.builtin.include_tasks: firefox.yml
+
+- name: Add the polkit rule against colord pop-ups over RDP
+  ansible.builtin.template:
+    src: 50-funhau5-rdp.rules.j2
+    dest: /etc/polkit-1/rules.d/50-funhau5-rdp.rules
+    owner: root
+    group: root
+    mode: "0644"

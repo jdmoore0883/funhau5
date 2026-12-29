@@ -1,0 +1,91 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The module's image on Proxmox (local:import/), from the address and SHA-512
+# in its manifest. Only downloaded if it isn't there yet; unpacked while
+# downloading (only the unpacked image takes room here), checked, uploaded,
+# then deleted here.
+
+- name: List local:import/ on Proxmox
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content?content=import"
+
+- name: Decide whether the image is needed
+  ansible.builtin.set_fact:
+    fw_need_image: "{{ ('local:import/' ~ fw_image.file) not in (pve_data | map(attribute='volid') | list) }}"
+
+- name: Download, check and upload the image
+  when: fw_need_image | bool
+  block:
+    - name: Add the download folder (root only)
+      ansible.builtin.file:
+        path: "{{ fw_workdir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: "Download and unpack {{ fw_image.file }} (about 650 MB; a few minutes)"
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          fifo="$DIR/xz.fifo"
+          rm -f "$fifo" "$DIR/$IMAGE.part" "$DIR/xz.sha512"
+          mkfifo -m 0600 "$fifo"
+          sha512sum <"$fifo" >"$DIR/xz.sha512" &
+          pid=$!
+          if ! curl -fsSL --retry 3 "$URL" | tee "$fifo" | xz -dc >"$DIR/$IMAGE.part"; then
+            wait "$pid" || true
+            rm -f "$fifo" "$DIR/$IMAGE.part" "$DIR/xz.sha512"
+            echo "The download or unpacking failed. Check the network, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry)." >&2
+            exit 1
+          fi
+          wait "$pid"
+          got=$(cut -d' ' -f1 "$DIR/xz.sha512")
+          rm -f "$fifo" "$DIR/xz.sha512"
+          if [[ $got != "$EXPECTED" ]]; then
+            rm -f "$DIR/$IMAGE.part"
+            echo "The downloaded image failed its checksum check (SHA-512). Press Retry on the Midway's Setup page (or sudo funhau5-setup --retry)." >&2
+            exit 1
+          fi
+          mv "$DIR/$IMAGE.part" "$DIR/$IMAGE"
+        executable: /bin/bash
+      environment:
+        DIR: "{{ fw_workdir }}"
+        IMAGE: "{{ fw_image.file }}"
+        URL: "{{ fw_image.url }}"
+        EXPECTED: "{{ fw_image.sha512 }}"
+      changed_when: true
+
+    - name: Checksum the unpacked image for the upload
+      ansible.builtin.stat:
+        path: "{{ fw_workdir }}/{{ fw_image.file }}"
+        checksum_algorithm: sha512
+      register: fw_image_stat
+
+    - name: Upload the image
+      ansible.builtin.include_tasks: pve_upload.yml
+      vars:
+        up_content: import
+        up_file: "{{ fw_workdir }}/{{ fw_image.file }}"
+        up_sha512: "{{ fw_image_stat.stat.checksum }}"
+
+    - name: List local:import/ again
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/local/content?content=import"
+
+    - name: Stop if the image isn't there after the upload
+      ansible.builtin.fail:
+        msg: "The image isn't on Proxmox after the upload (local:import/{{ fw_image.file }})."
+      when: ('local:import/' ~ fw_image.file) not in (pve_data | map(attribute='volid') | list)
+
+  always:
+    - name: Delete the image here (Proxmox keeps its copy)
+      ansible.builtin.file:
+        path: "{{ fw_workdir }}/{{ fw_image.file }}"
+        state: absent

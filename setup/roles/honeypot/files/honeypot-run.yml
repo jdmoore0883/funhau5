@@ -1,0 +1,51 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Runs one entry point of a honeypot module, as rigger, against the guest
+# over SSH. Started by funhau5-module-run (never directly), which passes:
+#   funhau5_module       - the module's role
+#   funhau5_entry_point  - the task file to run (tasks/<entry point>.yml)
+#   funhau5_handover     - the handover folder: in/ (input), out/ (results)
+# and the core's input (in/input.yml) as extra variables, with the guest in
+# funhau5_input.guest: address, user, key_file (a file's name in in/).
+# The guest's host key is accepted the first time and kept in the handover
+# folder, so it lasts for this run only.
+
+- name: Funhau5 honeypot module, the guest
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    - name: Check the variables from funhau5-module-run
+      ansible.builtin.assert:
+        that:
+          - funhau5_module is match('^honeypot_[a-z0-9_]+$')
+          - funhau5_entry_point is match('^[a-z][a-z0-9_]*$')
+          - funhau5_handover is match('^/run/funhau5-handover/')
+          - funhau5_input.guest.address | default('') is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+          - funhau5_input.guest.user | default('') is match('^[a-z_][a-z0-9_-]{0,31}$')
+          - funhau5_input.guest.key_file | default('') is match('^[A-Za-z0-9._-]+$')
+        fail_msg: Start module entry points with funhau5-module-run, with the guest in the input.
+        quiet: true
+
+    - name: Add the guest to the inventory
+      ansible.builtin.add_host:
+        name: guest
+        ansible_host: "{{ funhau5_input.guest.address }}"
+        ansible_user: "{{ funhau5_input.guest.user }}"
+        ansible_ssh_private_key_file: "{{ funhau5_handover }}/in/{{ funhau5_input.guest.key_file }}"
+        ansible_ssh_common_args: >-
+          -o UserKnownHostsFile={{ funhau5_handover }}/home/known_hosts -o StrictHostKeyChecking=accept-new
+          -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Funhau5 honeypot module
+  hosts: guest
+  gather_facts: false
+
+  tasks:
+    - name: "Run the entry point: {{ funhau5_module }} {{ funhau5_entry_point }}"
+      ansible.builtin.include_role:
+        name: "{{ funhau5_module }}"
+        tasks_from: "{{ funhau5_entry_point }}"

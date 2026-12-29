@@ -1,0 +1,939 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""Parses the raw logs into each honeypot's own database (and the resolver's).
+
+One service, run as an unprivileged user with no network and no
+credentials. Every few seconds, for each honeypot folder on the log disk
+(<root>/<segment>-<id>/; the DNS resolver's is dns-<id>, the firewall's fw-<id>):
+
+    owner.json      who it belongs to, "live" or "kept" (written by the core)
+    format.json     the module's log files and their formats (the manifest)
+    settings.json   retention: {"days": 30, "bytes": 1073741824}
+    raw/<index>/    raw files from the stream (funhau5-logstream)
+    stream/<i>.json how far each raw file is written for sure
+    db/events.sqlite, db/summary.json   written here
+    export.json     exported or not, and the cache's size (the core's)
+    export/events-<seq>.jsonl   written here while exported (below)
+
+Everything read is hostile input: lines are cut at MAX_LINE bytes, at most
+MAX_LINES lines per file per pass (the rest waits for the next pass), every
+field is checked (addresses parsed, ports in range, text cleaned and cut),
+and no module code runs: a format is data (a regex with named groups, JSON
+lines with field names, or dns: the resolver's lookups, with fields of
+their own). A raw file is deleted once read. Retention
+(days, then size) runs on every pass; the summary (the Midway's Activity
+column) is written last.
+
+Exports (Bigtop, T-066; the schema: module-contract.md, Exported events):
+while /etc/funhau5/exports.json (the install's name and caps) is there and
+a live folder's export.json says on, each event is also written to that
+folder's events file, one ASCII-only JSON line, before the database's commit
+(a crash repeats lines with the same event.id, never loses them). A new file
+every 4 MiB; the oldest are deleted once the folder's export cache is full.
+Fluent Bit (crier) reads them; nothing else does. Switched off, the files go.
+
+The database uses SQLite's rollback journal, not WAL: the Midway reads it
+read-only, as another user, and a read-only reader can't open a WAL
+database once its -wal and -shm files are gone (they go when this closes).
+"""
+
+import argparse
+import contextlib
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from datetime import UTC, datetime
+
+MAX_LINE = 4096
+MAX_LINES = 20000
+DETAIL_MAX = 512
+NAME_MAX = 1100  # a full DNS name with every byte escaped is just under
+WORD_MAX = 32
+CLOCK_SKEW = 2 * 86400
+FOLDER = re.compile(r"^(?:hp[0-9]{2}|dns|fw)-[0-9]{1,12}$")
+RAW = re.compile(r"^([0-9]{12})\.log$")
+FIELDS = ("time", "src", "sport", "port", "detail")
+# A lookup's own columns (the dns format), empty for everything else.
+DNS_COLUMNS = {
+    "name": "TEXT",
+    "rtype": "TEXT",
+    "result": "TEXT",
+    "answer": "TEXT",
+    "dropped": "INTEGER",
+}
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DEFAULT_SETTINGS = {"days": 30, "bytes": 1024 * 1024 * 1024}
+
+# Exports (Bigtop, T-066; the schema: module-contract.md, Exported events).
+EXPORTS_FILE = "/etc/funhau5/exports.json"
+SCHEMA_VERSION = 1
+MAX_EVENT = 8192  # the default; the operator's setting, 2 to 64 KiB
+MAX_EVENT_RANGE = (2048, 65536)
+EXPORT_ROLL = 4 * 1024 * 1024  # a new events file every 4 MiB
+EXPORT_MIN_CACHE = 128 * 1024 * 1024  # the cache: 25 % of the retention, at least this
+EXPORT_FILE = re.compile(r"^events-([0-9]{12})\.jsonl$")
+DATASET = re.compile(r"^[a-z0-9][a-z0-9_]{0,31}$")
+RCODES = {
+    "NOERROR",
+    "FORMERR",
+    "SERVFAIL",
+    "NXDOMAIN",
+    "NOTIMP",
+    "REFUSED",
+    "YXDOMAIN",
+    "YXRRSET",
+    "NXRRSET",
+    "NOTAUTH",
+    "NOTZONE",
+    "BADVERS",
+}
+MORE = re.compile(r"^\(([0-9]{1,6}) more\)$")
+CATEGORIES = {
+    "honeypot": ["network", "intrusion_detection"],
+    "resolver": ["network"],
+    "firewall": ["network"],
+}
+
+SCHEMA = """
+PRAGMA auto_vacuum = INCREMENTAL;
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    t REAL NOT NULL,
+    received REAL NOT NULL,
+    log INTEGER NOT NULL,
+    src TEXT,
+    sport INTEGER,
+    port INTEGER,
+    detail TEXT,
+    parsed INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_t ON events (t);
+CREATE INDEX IF NOT EXISTS events_src ON events (src, t);
+CREATE TABLE IF NOT EXISTS position (
+    log INTEGER PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    pos INTEGER NOT NULL,
+    carry BLOB NOT NULL,
+    skip INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS counters (
+    name TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+"""
+
+
+def log(msg):
+    print(f"funhau5-logparse: {msg}", file=sys.stderr, flush=True)
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, sort_keys=True)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+# Formats ------------------------------------------------------------------
+
+
+class Format:
+    """One log file's format, from format.json (the module's manifest).
+
+    {"type": "regex", "pattern": "...(?P<src>...)...", "time": "epoch"}
+    {"type": "json", "fields": {"src": "src_ip", ...}, "time": "iso"}
+    {"type": "dns"}: one lookup per JSON line, as the resolver writes it
+    None or anything unusable: every line is kept as text (unparsed).
+    """
+
+    def __init__(self, spec):
+        self.kind = None
+        self.regex = None
+        self.fields = {}
+        self.time = "epoch"
+        if not isinstance(spec, dict):
+            return
+        if spec.get("time") in ("epoch", "iso"):
+            self.time = spec["time"]
+        if spec.get("type") == "regex" and isinstance(spec.get("pattern"), str):
+            try:
+                regex = re.compile(spec["pattern"])
+            except re.error as e:
+                log(f"bad pattern, lines kept unparsed: {e}")
+                return
+            if not set(regex.groupindex) & set(FIELDS):
+                return
+            self.kind, self.regex = "regex", regex
+        elif spec.get("type") == "dns":
+            self.kind = "dns"
+        elif spec.get("type") == "json" and isinstance(spec.get("fields"), dict):
+            fields = {
+                k: v
+                for k, v in spec["fields"].items()
+                if k in FIELDS and isinstance(v, str) and 0 < len(v) <= 64
+            }
+            if fields:
+                self.kind, self.fields = "json", fields
+
+    def extract(self, text):
+        """The raw fields of one line (strings or numbers), or None."""
+        if self.kind == "regex":
+            m = self.regex.search(text)
+            if not m:
+                return None
+            return {k: v for k, v in m.groupdict().items() if k in FIELDS and v is not None}
+        if self.kind == "json":
+            try:
+                data = json.loads(text)
+            except ValueError:
+                return None
+            if not isinstance(data, dict):
+                return None
+            out = {}
+            for field, key in self.fields.items():
+                value = data
+                for part in key.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                    out[field] = value
+            return out
+        return None
+
+
+def clean_text(value, limit=DETAIL_MAX):
+    return CONTROL.sub("?", str(value))[:limit]
+
+
+def clean_time(value, kind, received):
+    t = None
+    try:
+        if kind == "epoch":
+            t = float(value)
+        else:
+            dt = datetime.fromisoformat(str(value)[:40].replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            t = dt.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return received
+    if t != t or abs(t - received) > CLOCK_SKEW:  # NaN, or a clock far off
+        return received
+    return t
+
+
+def clean_addr(value):
+    try:
+        return str(ipaddress.ip_address(str(value)[:45]))
+    except ValueError:
+        return None
+
+
+def clean_port(value):
+    try:
+        port = int(str(value)[:6])
+    except ValueError:
+        return None
+    return port if 0 <= port <= 65535 else None
+
+
+def event(fmt, line, received):
+    """One stored event from one raw line (bytes, already cut)."""
+    text = line.decode("utf-8", errors="replace").rstrip("\r")
+    raw = fmt.extract(text)
+    if raw is None:
+        return (received, received, None, None, None, clean_text(text), 0)
+    detail = raw.get("detail")
+    return (
+        clean_time(raw["time"], fmt.time, received) if "time" in raw else received,
+        received,
+        clean_addr(raw["src"]) if "src" in raw else None,
+        clean_port(raw["sport"]) if "sport" in raw else None,
+        clean_port(raw["port"]) if "port" in raw else None,
+        clean_text(detail) if detail is not None else None,
+        1,
+    )
+
+
+def dns_event(line, received):
+    """One stored lookup from one line of the resolver's log.
+
+    The same fields as event(), then DNS_COLUMNS. Answers are kept one per
+    line (an answer itself has no line breaks: they are cleaned)."""
+    text = line.decode("utf-8", errors="replace").rstrip("\r")
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        data = None
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, str):
+        return (received, received, None, None, None, clean_text(text), 0) + (None,) * 5
+    name, rtype, answers = data.get("name"), data.get("type"), data.get("answers")
+    answers = [clean_text(a, MAX_LINE) for a in answers] if isinstance(answers, list) else []
+    more = data.get("more")
+    if isinstance(more, int) and not isinstance(more, bool) and 0 < more < 10**6:
+        answers.append(f"({more} more)")
+    return (
+        clean_time(data.get("time"), "epoch", received),
+        received,
+        clean_addr(data.get("src")),
+        clean_port(data.get("sport")),
+        None,
+        None,
+        1,
+        clean_text(name, NAME_MAX) if isinstance(name, str) else None,
+        clean_text(rtype, WORD_MAX) if isinstance(rtype, str) else None,
+        clean_text(result, WORD_MAX),
+        "\n".join(answers) or None,
+        int(data.get("dropped") is True),
+    )
+
+
+# Raw files ----------------------------------------------------------------
+
+
+def take_lines(buf, budget, skipping):
+    """Up to budget complete lines from buf (each cut at MAX_LINE bytes).
+
+    Returns (lines, used, rest, cut, skipping): used is how many bytes of
+    buf the lines took; rest is what is left once every complete line is
+    taken (b"" when the budget ran out first: the caller reads it again);
+    cut counts lines that were too long. A line longer than MAX_LINE is
+    stored cut, and the rest of it is skipped up to its end (skipping).
+    """
+    lines = []
+    cut = 0
+    start = 0
+    while len(lines) < budget:
+        nl = buf.find(b"\n", start)
+        if nl < 0:
+            break
+        part = buf[start:nl]
+        start = nl + 1
+        if skipping:
+            skipping = False
+            continue
+        if len(part) > MAX_LINE:
+            part = part[:MAX_LINE]
+            cut += 1
+        lines.append(part)
+    if len(lines) >= budget and buf.find(b"\n", start) >= 0:
+        return lines, start, b"", cut, skipping
+    rest = buf[start:]
+    if skipping:
+        rest = b""
+    elif len(rest) > MAX_LINE:
+        lines.append(rest[:MAX_LINE])
+        cut += 1
+        rest = b""
+        skipping = True
+    return lines, len(buf), rest, cut, skipping
+
+
+def raw_files(folder):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        m = RAW.match(name)
+        if m:
+            out.append((int(m.group(1)), os.path.join(folder, name)))
+    return sorted(out)
+
+
+def committed(stream_state):
+    """How far the stream has written for sure: (seq, size)."""
+    seq = stream_state.get("seq") if isinstance(stream_state, dict) else None
+    size = stream_state.get("size") if isinstance(stream_state, dict) else None
+    if isinstance(seq, int) and isinstance(size, int) and seq >= 1 and size >= 0:
+        return seq, size
+    return 0, 0
+
+
+# Exports --------------------------------------------------------------------
+
+
+def iso(t):
+    stamp = datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{stamp}.{int(t * 1000) % 1000:03d}Z"
+
+
+def escaped_len(text):
+    return len(json.dumps(text)) - 2
+
+
+def cut_escaped(text, limit):
+    """text cut so its escaped (ASCII JSON) form is at most limit bytes."""
+    if escaped_len(text) <= limit:
+        return text, False
+    size = 0
+    for i, ch in enumerate(text):
+        size += escaped_len(ch)
+        if size > limit:
+            return text[:i], True
+    return text, False
+
+
+def dataset_names(entries):
+    """Each log's name in exports: the manifest's, or its file's name cleaned,
+    with _2, _3... where two would be the same."""
+    names, seen = [], set()
+    for entry in entries:
+        entry = entry if isinstance(entry, dict) else {}
+        name = entry.get("name")
+        if not (isinstance(name, str) and DATASET.fullmatch(name)):
+            stem = os.path.splitext(os.path.basename(str(entry.get("path", ""))))[0].lower()
+            name = re.sub(r"[^a-z0-9_]", "_", stem).lstrip("_")[:32] or "log"
+        base, n = name, 1
+        while name in seen:
+            n += 1
+            name = f"{base[: 32 - len(str(n)) - 1]}_{n}"
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def exports_config(path=EXPORTS_FILE):
+    """The install-wide settings (root writes them), or None: nothing exported."""
+    data = read_json(path, None)
+    if not isinstance(data, dict):
+        return None
+    install = data.get("install")
+    if not (isinstance(install, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", install)):
+        return None
+    version = data.get("version")
+    version = clean_text(version, 64) if isinstance(version, str) and version else "unknown"
+    size = data.get("max_event")
+    if not (isinstance(size, int) and not isinstance(size, bool)):
+        size = MAX_EVENT
+    size = min(max(size, MAX_EVENT_RANGE[0]), MAX_EVENT_RANGE[1])
+    return {"install": install, "version": version, "max_event": size}
+
+
+class Exporter:
+    """One source folder's events file (export/events-<seq>.jsonl), written
+    only while its export.json says on; one JSON event per line, ASCII only."""
+
+    def __init__(self, base, owner, entries, cfg, retention_bytes):
+        self.base = base
+        self.dir = os.path.join(base, "export")
+        self.folder = os.path.basename(base)
+        prefix = self.folder.split("-", 1)[0]
+        self.kind = {"dns": "resolver", "fw": "firewall"}.get(prefix, "honeypot")
+        self.segment = prefix if self.kind == "honeypot" else None
+        owner = owner if isinstance(owner, dict) else {}
+        self.host = clean_text(owner.get("name") or self.folder, 64)
+        module = owner.get("module")
+        if not (isinstance(module, str) and re.fullmatch(r"[a-z0-9_]{1,64}", module)):
+            module = self.kind
+        self.module = module
+        self.datasets = [f"{self.module}.{n}" for n in dataset_names(entries)]
+        self.transports = [e.get("transport") if isinstance(e, dict) else None for e in entries]
+        self.transports = [t if t in ("tcp", "udp") else None for t in self.transports]
+        self.cfg = cfg
+        self.cache = max(EXPORT_MIN_CACHE, retention_bytes // 4)
+        self.lines = []
+
+    @classmethod
+    def of(cls, base, owner, entries, cfg, retention_bytes):
+        """The folder's exporter, or None when it isn't exported: then any
+        events files left are deleted (D-3)."""
+        setting = read_json(os.path.join(base, "export.json"), {})
+        on = isinstance(setting, dict) and setting.get("on") is True
+        state = owner.get("state", "live") if isinstance(owner, dict) else "live"
+        folder = os.path.join(base, "export")
+        if cfg is None or not on or state != "live" or not os.path.isdir(folder):
+            remove_exports(folder)
+            return None
+        exporter = cls(base, owner, entries, cfg, retention_bytes)
+        size = setting.get("bytes")
+        if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+            exporter.cache = size
+        return exporter
+
+    def event(self, row, text, index, seq, cut_line):
+        """One event's line, from a stored row and its raw text."""
+        t, received, src, sport, port, detail, parsed = row[:7]
+        name, rtype, result, answer, dropped = row[7:12]
+        limit = self.cfg["max_event"]
+        original_cap, detail_cap = limit // 4, limit // 8
+        dataset = self.datasets[index] if index < len(self.datasets) else f"{self.module}.log"
+        truncated = []
+
+        event = {
+            "id": f"{self.folder}-{seq}",
+            "created": iso(received),
+            "module": self.module,
+            "dataset": dataset,
+            "kind": "event",
+            "category": CATEGORIES[self.kind],
+            "type": ["protocol"] if self.kind == "resolver" else ["connection"],
+        }
+        original, was_cut = cut_escaped(text, original_cap)
+        event["original"] = original
+        if was_cut or cut_line:
+            truncated.append("event.original")
+
+        out = {
+            "@timestamp": iso(t),
+            "schema": SCHEMA_VERSION,
+            "observer": {
+                "product": "funhau5",
+                "version": self.cfg["version"],
+                "install": self.cfg["install"],
+            },
+            "host": {"name": self.host, "type": self.kind},
+        }
+        if self.segment:
+            out["labels"] = {"segment": self.segment}
+        out["event"] = event
+        if src is not None:
+            out["source"] = {"ip": src} if sport is None else {"ip": src, "port": sport}
+        if port is not None:
+            out["destination"] = {"port": port}
+        transport = self.transports[index] if index < len(self.transports) else None
+        if self.kind == "resolver" and parsed:
+            transport = None
+        if transport:
+            out["network"] = {"transport": transport}
+
+        where = src if src is not None else None
+        if where is not None and sport is not None:
+            where = f"[{src}]:{sport}" if ":" in src else f"{src}:{sport}"
+        details, answers, more = {}, [], 0
+        if not parsed:
+            out["message"] = f"Unparsed line from {dataset}"
+            out["tags"] = ["unparsed"]
+        elif self.kind == "resolver":
+            out["message"] = f"Lookup from {where}" if where else f"Lookup in {dataset}"
+            dns = {}
+            question = {}
+            if name is not None:
+                question["name"], c = cut_escaped(name, detail_cap)
+                if c:
+                    truncated.append("dns.question.name")
+            if rtype is not None:
+                question["type"] = rtype
+            if question:
+                dns["question"] = question
+            if result is not None and result.upper() in RCODES:
+                dns["response_code"] = result.upper()
+            elif result is not None:
+                details["result"] = result
+            for a in (answer or "").split("\n") if answer else []:
+                m = MORE.match(a)
+                if m:
+                    more += int(m.group(1))
+                else:
+                    answers.append(a)
+            if dropped:
+                details["dropped"] = True
+            out["dns"] = dns
+        else:
+            if where and port is not None:
+                out["message"] = f"Connection from {where} to port {port}"
+            elif where:
+                out["message"] = f"Connection from {where}"
+            elif port is not None:
+                out["message"] = f"Connection to port {port}"
+            else:
+                out["message"] = f"Event from {dataset}"
+            if detail is not None:
+                details["detail"], c = cut_escaped(detail, detail_cap)
+                if c:
+                    truncated.append("details.detail")
+
+        cut_answers = False
+        clean = []
+        for a in answers:
+            value, c = cut_escaped(a, detail_cap)
+            cut_answers |= c
+            clean.append({"data": value})
+        if cut_answers:
+            truncated.append("dns.answers")
+        return self._fit(out, details, clean, more, truncated, limit)
+
+    def _fit(self, out, details, answers, more, truncated, limit):
+        """The line, made to fit the maximum event size: answers dropped
+        first (counted), then the longest texts halved."""
+        while True:
+            if answers:
+                out["dns"]["answers"] = answers
+            else:
+                out.get("dns", {}).pop("answers", None)
+            if more:
+                details["answers_more"] = more
+            if details:
+                out["details"] = details
+            if truncated:
+                out["truncated"] = sorted(set(truncated))
+            line = json.dumps(out, ensure_ascii=True, separators=(",", ":"))
+            if len(line) <= limit:
+                return line
+            if answers:
+                answers.pop()
+                more += 1
+                continue
+            texts = []
+            if isinstance(details.get("detail"), str):
+                texts.append(("details.detail", details, "detail"))
+            question = out.get("dns", {}).get("question", {})
+            if isinstance(question.get("name"), str):
+                texts.append(("dns.question.name", question, "name"))
+            texts.append(("event.original", out["event"], "original"))
+            path, holder, key = max(texts, key=lambda x: escaped_len(x[1][x[2]]))
+            if escaped_len(holder[key]) <= 16:
+                return line  # nothing left to cut: the fixed fields alone are too long
+            holder[key] = cut_escaped(holder[key], escaped_len(holder[key]) // 2)[0]
+            truncated.append(path)
+
+    def add(self, line):
+        self.lines.append(line)
+
+    def flush(self):
+        """Append this pass's lines, then trim to the cache. Before the
+        database's commit: a crash repeats lines (same event.id), never
+        loses them."""
+        if not self.lines:
+            return 0
+        files = export_files(self.dir)
+        seq = files[-1][0] if files else 1
+        path = os.path.join(self.dir, f"events-{seq:012d}.jsonl")
+        if files and os.path.getsize(path) >= EXPORT_ROLL:
+            seq += 1
+            path = os.path.join(self.dir, f"events-{seq:012d}.jsonl")
+        data = ("\n".join(self.lines) + "\n").encode("ascii")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        written = len(self.lines)
+        self.lines = []
+        return written
+
+    def trim(self):
+        """Oldest files first, until the folder is under its cache; the newest
+        is always kept. Returns how many files were deleted."""
+        files = export_files(self.dir)
+        sizes = []
+        for seq, path in files:
+            with contextlib.suppress(OSError):
+                sizes.append((seq, path, os.path.getsize(path)))
+        total = sum(s for _, _, s in sizes)
+        gone = 0
+        for _seq, path, size in sizes[:-1]:
+            if total <= self.cache:
+                break
+            _remove(path)
+            total -= size
+            gone += 1
+        return gone
+
+
+def export_files(folder):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        m = EXPORT_FILE.match(name)
+        if m:
+            out.append((int(m.group(1)), os.path.join(folder, name)))
+    return sorted(out)
+
+
+def export_bytes(folder):
+    total = 0
+    for _seq, path in export_files(folder):
+        with contextlib.suppress(OSError):
+            total += os.path.getsize(path)
+    return total
+
+
+def remove_exports(folder):
+    for _seq, path in export_files(folder):
+        _remove(path)
+
+
+# One honeypot ---------------------------------------------------------------
+
+
+def open_db(path):
+    con = sqlite3.connect(path, timeout=10, isolation_level=None)
+    con.execute("PRAGMA journal_mode = DELETE")
+    con.execute("PRAGMA synchronous = NORMAL")
+    con.executescript(SCHEMA)
+    # Databases from before the DNS columns get them here.
+    have = {row[1] for row in con.execute("PRAGMA table_info(events)")}
+    for name, kind in DNS_COLUMNS.items():
+        if name not in have:
+            con.execute(f"ALTER TABLE events ADD COLUMN {name} {kind}")
+    con.execute("CREATE INDEX IF NOT EXISTS events_name ON events (name, t) WHERE name IS NOT NULL")
+    return con
+
+
+def counter_add(con, name, n):
+    if n:
+        con.execute(
+            "INSERT INTO counters (name, value) VALUES (?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET value = value + excluded.value",
+            (name, n),
+        )
+
+
+def counter_get(con, name):
+    row = con.execute("SELECT value FROM counters WHERE name = ?", (name,)).fetchone()
+    return row[0] if row else 0
+
+
+def export_rows(con, exporter, index, rows, lines):
+    """This batch's events into the events file, inside the database's
+    transaction: event.id's sequence moves on only with the commit."""
+    seq = counter_get(con, "export_seq")
+    for row, line in zip(rows, lines, strict=True):
+        seq += 1
+        text = line.decode("utf-8", errors="replace").rstrip("\r")
+        exporter.add(exporter.event(row, text, index, seq, len(line) >= MAX_LINE))
+    try:
+        written = exporter.flush()
+    except (OSError, ValueError) as e:
+        exporter.lines = []
+        log(f"{exporter.folder}: events file not written: {e}")
+        counter_add(con, "export_failed", len(rows))
+        return
+    con.execute("INSERT OR REPLACE INTO counters (name, value) VALUES ('export_seq', ?)", (seq,))
+    counter_add(con, "exported", written)
+
+
+def parse_log(con, base, index, fmt, now, exporter=None):
+    """Reads one log file's raw files from where the last pass stopped."""
+    raw_dir = os.path.join(base, "raw", str(index))
+    top_seq, top_size = committed(read_json(os.path.join(base, "stream", f"{index}.json"), {}))
+    row = con.execute(
+        "SELECT seq, pos, carry, skip FROM position WHERE log = ?", (index,)
+    ).fetchone()
+    seq, pos, carry, skipping = row if row else (0, 0, b"", 0)
+    skipping = bool(skipping)
+    budget = MAX_LINES
+    stored = 0
+    for file_seq, path in raw_files(raw_dir):
+        if file_seq > top_seq or budget <= 0:
+            break
+        if file_seq < seq:
+            _remove(path)  # read in an earlier pass; its deletion failed
+            continue
+        if file_seq > seq:
+            seq, pos = file_seq, 0
+        is_open = file_seq == top_seq
+        try:
+            limit = top_size if is_open else os.path.getsize(path)
+            with open(path, "rb") as f:
+                f.seek(pos)
+                data = f.read(max(limit - pos, 0))
+        except FileNotFoundError:
+            continue
+        lines, used, rest, cut, skipping = take_lines(carry + data, budget, skipping)
+        if rest == b"" and used < len(carry) + len(data):
+            pos += used - len(carry)  # the budget ran out: read on from here
+            carry = b""
+            finished = False
+        else:
+            pos += len(data)
+            carry = rest
+            finished = not is_open
+        kept = [line for line in lines if line.strip()]
+        if fmt.kind == "dns":
+            rows = [dns_event(line, now) for line in kept]
+        else:
+            rows = [(*event(fmt, line, now), *(None,) * 5) for line in kept]
+        con.execute("BEGIN")
+        con.executemany(
+            "INSERT INTO events (t, received, src, sport, port, detail, parsed, "
+            "name, rtype, result, answer, dropped, log) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(*r, index) for r in rows],
+        )
+        counter_add(con, "lines", len(rows))
+        counter_add(con, "unparsed", sum(1 for r in rows if not r[6]))
+        counter_add(con, "cut", cut)
+        if exporter is not None and rows:
+            export_rows(con, exporter, index, rows, kept)
+        con.execute(
+            "INSERT OR REPLACE INTO position (log, seq, pos, carry, skip) VALUES (?, ?, ?, ?, ?)",
+            (index, seq, pos, carry, int(skipping)),
+        )
+        con.execute("COMMIT")
+        budget -= len(lines)
+        stored += len(rows)
+        if not finished:
+            break
+        _remove(path)  # a closed file, read to its end
+    return stored
+
+
+def _remove(path):
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def retention(con, path, settings, now):
+    """Older than the days, then the oldest tenth until under the size."""
+    days = settings.get("days", DEFAULT_SETTINGS["days"])
+    size = settings.get("bytes", DEFAULT_SETTINGS["bytes"])
+    if isinstance(days, int) and days > 0:
+        con.execute("DELETE FROM events WHERE t < ?", (now - days * 86400,))
+    if not isinstance(size, int) or size <= 0:
+        return
+    for _ in range(10):
+        pages = con.execute("PRAGMA page_count").fetchone()[0]
+        free = con.execute("PRAGMA freelist_count").fetchone()[0]
+        page = con.execute("PRAGMA page_size").fetchone()[0]
+        if (pages - free) * page <= size * 0.9:
+            break
+        total = con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        if total == 0:
+            break
+        con.execute(
+            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY t LIMIT ?)",
+            (max(1000, total // 10),),
+        )
+        counter_add(con, "trimmed", 1)
+    con.execute("PRAGMA incremental_vacuum")
+
+
+def summary(con, base, owner, logs, now):
+    day = now - 86400
+    hits, sources = con.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT src) FROM events WHERE t >= ?", (day,)
+    ).fetchone()
+    total, last = con.execute("SELECT COUNT(*), MAX(t) FROM events").fetchone()
+    counters = dict(con.execute("SELECT name, value FROM counters").fetchall())
+    db = os.path.join(base, "db", "events.sqlite")
+    size = sum(os.path.getsize(p) for p in (db, db + "-journal") if os.path.exists(p))
+    streams = []
+    for index in range(logs):
+        s = read_json(os.path.join(base, "stream", f"{index}.json"), {})
+        s = s if isinstance(s, dict) else {}
+        streams.append(
+            {
+                "index": index,
+                "received": s.get("received", 0) if isinstance(s.get("received"), int) else 0,
+                "gaps": s.get("gaps", 0) if isinstance(s.get("gaps"), int) else 0,
+                "updated": s.get("updated") if isinstance(s.get("updated"), (int, float)) else None,
+            }
+        )
+    return {
+        "updated": round(now, 3),
+        "state": owner.get("state", "live") if isinstance(owner, dict) else "live",
+        "hits_24h": hits,
+        "sources_24h": sources,
+        "events": total,
+        "last_event": last,
+        "db_bytes": size,
+        "lines": counters.get("lines", 0),
+        "unparsed": counters.get("unparsed", 0),
+        "cut": counters.get("cut", 0),
+        "trimmed": counters.get("trimmed", 0),
+        "export": {
+            "events": counters.get("exported", 0),
+            "failed": counters.get("export_failed", 0),
+            "files_trimmed": counters.get("export_trimmed", 0),
+            "bytes": export_bytes(os.path.join(base, "export")),
+        },
+        "streams": streams,
+    }
+
+
+def settings_of(base):
+    data = read_json(os.path.join(base, "settings.json"), {})
+    out = dict(DEFAULT_SETTINGS)
+    if isinstance(data, dict):
+        for key in out:
+            value = data.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                out[key] = value
+    return out
+
+
+def entries_of(base):
+    """format.json: the manifest's logs entries (path, format, name, transport)."""
+    data = read_json(os.path.join(base, "format.json"), [])
+    return data[:64] if isinstance(data, list) else []
+
+
+def one_pass(base, now=None, exports=None):
+    """One honeypot folder: parse, export, retention, summary. Returns lines
+    stored. exports: the install's export settings (exports_config), or None."""
+    now = time.time() if now is None else now
+    owner = read_json(os.path.join(base, "owner.json"), {})
+    entries = entries_of(base)
+    formats = [Format(e.get("format") if isinstance(e, dict) else None) for e in entries]
+    settings = settings_of(base)
+    exporter = Exporter.of(base, owner, entries, exports, settings["bytes"])
+    db_dir = os.path.join(base, "db")
+    con = open_db(os.path.join(db_dir, "events.sqlite"))
+    try:
+        stored = sum(parse_log(con, base, i, fmt, now, exporter) for i, fmt in enumerate(formats))
+        if exporter is not None:
+            counter_add(con, "export_trimmed", exporter.trim())
+        retention(con, os.path.join(db_dir, "events.sqlite"), settings, now)
+        write_json(
+            os.path.join(db_dir, "summary.json"), summary(con, base, owner, len(formats), now)
+        )
+    finally:
+        con.close()
+    return stored
+
+
+def folders(root):
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [
+        os.path.join(root, n)
+        for n in names
+        if FOLDER.match(n) and os.path.isdir(os.path.join(root, n, "db"))
+    ]
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Parses the honeypots' raw logs.")
+    p.add_argument("--root", default="/var/lib/funhau5/logs")
+    p.add_argument("--interval", type=float, default=5.0)
+    p.add_argument("--once", action="store_true", help="one pass, then stop")
+    p.add_argument("--exports", default=EXPORTS_FILE, help="the install's export settings")
+    args = p.parse_args(argv)
+    while True:
+        started = time.monotonic()
+        exports = exports_config(args.exports)
+        for base in folders(args.root):
+            try:
+                one_pass(base, exports=exports)
+            except (OSError, sqlite3.Error) as e:
+                log(f"{os.path.basename(base)}: {e}")
+        if args.once:
+            return 0
+        time.sleep(max(0.5, args.interval - (time.monotonic() - started)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

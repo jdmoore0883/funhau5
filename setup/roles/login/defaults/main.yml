@@ -1,0 +1,23 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+# One ringmaster password everywhere (T-034): the main server's is the
+# source; its hash is passed on to each firewall's operator login.
+
+# Where each device stands: the hash last sent (as its SHA-256, never the
+# hash), waiting or not, the last error. Root only.
+login_file: /etc/funhau5/logins.json
+
+# The firewall section's record: the modules and their input, the operator.
+login_core_file: /etc/funhau5/firewall/core.json
+
+# The script the watcher and the retry timer start (it asks the root runner).
+login_sync_script: /opt/funhau5/bin/funhau5-login-sync
+
+# The hash kinds passed on (D-6): SHA-256 and SHA-512 crypt; every firewall
+# reads them. Anything else (yescrypt, a locked or empty password) is refused.
+login_hash_pattern: '^[$][56][$][./0-9A-Za-z$]{8,120}$'
+
+# Every Stage 2 run passes the hash on again, even if nothing changed.
+login_force: false

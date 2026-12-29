@@ -1,0 +1,27 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A log folder's own retention (live or kept), changed as a job; on the
+    honeypot page and on the log page. keep: views._retention(). #}
+{%- from "parts/booking.html" import booking_line %}
+{%- if keep %}
+<section class="section" id="retention">
+  <h2 class="subheading">Retention</h2>
+  <div class="panel">
+    <p class="sub">Events older than the days go, and the oldest go while the database is over the size: whichever comes first. A smaller limit drops events on the parser's next pass.</p>
+    {%- for e in keep.errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+    {%- if keep.job %}
+    <p><a href="{{ url_for('main.job_detail', job_id=keep.job.id) }}">A change is {{ 'running' if keep.job.state == 'running' else 'waiting' }}.</a></p>
+    {%- else %}
+    <form method="post" action="{{ url_for('main.log_retention', folder=keep.folder) }}" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="r-days">Days</label>
+      <input id="r-days" class="input-small" name="days" value="{{ keep.days }}" inputmode="numeric" required pattern="[0-9]{1,4}">
+      <label for="r-size">Size (MiB)</label>
+      <input id="r-size" class="input-small" name="size" value="{{ keep.bytes // 1048576 }}" inputmode="numeric" required pattern="[0-9]{1,7}">
+      <button class="button" type="submit">Change</button>
+    </form>
+    {%- endif %}
+    {{ booking_line(keep.booking) }}
+  </div>
+</section>
+{%- endif %}

@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Delete clean backups (T-059): each is unprotected, then deleted.
+# In: hp_backups_gone (content rows from _backup_find.yml), fw_pve.
+
+- name: Unprotect each
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_backup_storage }}/content/{{ item.volid | urlencode | replace('/', '%2F') }}"
+    pve_form:
+      protected: 0
+  loop: "{{ hp_backups_gone }}"
+  loop_control:
+    label: "{{ item.volid }}"
+  when: item.protected | default(0) | int == 1
+
+- name: Delete each
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: DELETE
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_backup_storage }}/content/{{ item.volid | urlencode | replace('/', '%2F') }}"
+  loop: "{{ hp_backups_gone }}"
+  loop_control:
+    label: "{{ item.volid }}"

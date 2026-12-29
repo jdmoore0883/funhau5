@@ -1,0 +1,50 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The gatekeeper is already there: keep it. Its API key must be here too; if
+# it was stopped, start it.
+
+- name: Look for the gatekeeper's API key
+  ansible.builtin.stat:
+    path: "{{ gatekeeper_api_file }}"
+  register: gk_api_stat
+
+- name: Stop if the API key is missing
+  ansible.builtin.fail:
+    msg: >-
+      The gatekeeper {{ gk_vmid }} ({{ gatekeeper_name }}) is there, but its API key
+      ({{ gatekeeper_api_file }}) isn't. Remove the container in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: not gk_api_stat.stat.exists
+
+- name: Read the gatekeeper's config
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_vmid }}/config"
+
+- name: Keep its WAN 1 MAC
+  ansible.builtin.set_fact:
+    fw_wan1_mac: "{{ pve_data[gk_uplink_nic] | default('') | regex_findall('hwaddr=([0-9A-Fa-f:]{17})') | first | default('') }}"
+
+- name: Make it start first at boot (T-094)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_vmid }}/config"
+    pve_form:
+      startup: "{{ gatekeeper_startup }}"
+  when: pve_data.startup | default('') != gatekeeper_startup
+
+- name: Start the gatekeeper (it was stopped)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ gk_vmid }}/status/start"
+  when: gk_status != 'running'
+
+- name: "Started the gatekeeper"
+  ansible.builtin.debug:
+    msg: "The gatekeeper {{ gk_vmid }} was {{ gk_status }}; started it."
+  changed_when: true
+  when: gk_status != 'running'

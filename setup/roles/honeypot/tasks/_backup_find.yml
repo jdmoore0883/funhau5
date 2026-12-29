@@ -1,0 +1,27 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# A honeypot's clean backups (T-059): the backups of its guest ID on
+# honeypot_backup_storage whose notes start with honeypot_backup_mark. Any
+# other backup of that ID (an older guest's, or the operator's own) is not
+# the core's and is left out.
+# In: hp_vmid, and fw_pve (proxmox.yml).
+# Out: hp_backups (Proxmox's content rows, oldest first: volid, size, ctime,
+#      notes, protected).
+
+- name: "List the backups of guest {{ hp_vmid }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: >-
+      /nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_backup_storage }}/content?content=backup&vmid={{ hp_vmid }}
+
+- name: Keep the clean ones (Funhau5's)
+  ansible.builtin.set_fact:
+    hp_backups: >-
+      {{ (pve_data | default([], true))
+      | selectattr('volid', 'defined') | selectattr('notes', 'defined')
+      | selectattr('notes', 'match', '^' ~ (honeypot_backup_mark | regex_escape))
+      | sort(attribute='ctime') | list }}

@@ -1,0 +1,122 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The DNS resolver section, last part (after resolver_guest has set it up):
+#   1. its DNS server becomes its own resolver (127.0.0.1) in Proxmox too;
+#   2. the build ends: apply_policy takes the firewall's DNS away from it;
+#   3. its log folder and stream on the main server (logs.yml);
+#   4. checks that its own user logs in, keeps what the Midway will need to
+#      reach it (root only, no secrets), writes the summary.
+# Runs only if the first part reached the resolver; deletes the temporary
+# folder whatever happens.
+
+- name: Finish the DNS resolver
+  when: rs_connected | default(false) | bool
+  block:
+    - name: Stop if the resolver wasn't set up
+      ansible.builtin.fail:
+        msg: >-
+          The DNS resolver section stopped while setting up the resolver (see above).
+          What this run made is kept; retrying the section picks it up.
+          Details are in {{ funhau5_log | default('the log') }}.
+      when: not (hostvars['resolver'].rs_guest_done | default(false) | bool)
+
+    # Sections after the resolver's first part (logs) used, and deleted, a
+    # folder of their own, with the Proxmox certificate in it: back to ours,
+    # and fetch the certificate again.
+    - name: Back to this section's temporary folder
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ rs_tmp }}"
+
+    - name: Proxmox again (certificate in this section's folder)
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: proxmox.yml
+
+    - name: Point its DNS at its own resolver, in Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ rs_vmid }}/config"
+        pve_form:
+          nameserver: 127.0.0.1
+      when: rs_in_build | bool
+
+    - name: End the build on the firewall
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: module_call.yml
+        mc_entry: apply_policy
+        mc_input: >-
+          {{ rs_input | combine({'segment': {'name': resolver_segment}, 'rules': {resolver_segment: rs_rules}}) }}
+
+    - name: "Segment DNS rules"
+      ansible.builtin.debug:
+        msg: "Segment DNS: {{ fw_results.detail | default('rules in place') }}."
+      changed_when: fw_results.changed | default(false) | bool
+
+    - name: Check that the resolver's own user logs in
+      ansible.builtin.command:
+        argv: "{{ ['ssh', '-i', resolver_key_file] + rs_ssh_opts.split() + [resolver_user ~ '@' ~ resolver_address, 'sudo', '-n', 'true'] }}"
+      register: rs_ssh_check
+      changed_when: false
+      failed_when: false
+
+    - name: Stop if it doesn't
+      ansible.builtin.fail:
+        msg: >-
+          {{ resolver_user }} can't log in to the resolver (or has no sudo): {{ rs_ssh_check.stderr | default('') | trim }}.
+          Retry the section; if that doesn't help, remove the container {{ rs_vmid }} in Proxmox and retry again
+          (Retry on the Midway's Setup page, or sudo funhau5-setup --retry).
+      when: rs_ssh_check.rc != 0
+
+    - name: Its log stream
+      ansible.builtin.include_tasks: logs.yml
+
+    - name: Keep how to reach the resolver, for the Midway's runner (root only)
+      ansible.builtin.copy:
+        dest: "{{ resolver_core_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+        content: >-
+          {{ {'vmid': rs_vmid | int, 'name': resolver_name, 'address': resolver_address, 'user': resolver_user,
+          'key_file': resolver_key_file, 'known_hosts': resolver_known_hosts, 'segment': resolver_segment,
+          'bridge': rs_bridge, 'logs': rs_logs_folder, 'firewall_nic': rs_fw_nic | int, 'log_dir': '/var/log/dnstap',
+          'allow_list': '/etc/dnsdist/allow.list'} | to_nice_json(indent=2) }}
+
+    - name: Where the honeypots' addresses start
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/roles/segment/defaults/main.yml"
+
+    # From Proxmox's tags, so a resolver made anew knows them too.
+    - name: Tell it which honeypots get replies
+      ansible.builtin.include_role:
+        name: honeypot
+        tasks_from: _dns.yml
+      vars:
+        hp_dns_core_file: "{{ resolver_core_file }}"
+
+    - name: Write the resolver summary
+      ansible.builtin.copy:
+        dest: "{{ rs_summary_file }}"
+        owner: "{{ funhau5_operator }}"
+        mode: "0644"
+        content: |
+          DNS resolver for the honeypots: container {{ rs_vmid }} ({{ resolver_name }}), {{ resolver_address }}
+            on segment DNS ({{ resolver_net }}/{{ resolver_prefix }}, bridge {{ rs_bridge }}, firewall {{ resolver_fw }}).
+            Answers zone 2 only; out through WAN 2 only. Upstream: {{ 'looks names up itself' if rs_upstream | length == 0
+            else rs_upstream | join(', ') }}.
+            Every query and reply is logged (dnstap) in /var/log/dnstap/ there, kept {{ resolver_log_days }} days.
+            Lookups streamed to this VM: {{ rs_logs_folder if rs_logs_folder | length > 0 else 'not yet (no log disk)' }}.
+            From this VM: sudo ssh -i {{ resolver_key_file }} -o UserKnownHostsFile={{ resolver_known_hosts }} {{ resolver_user }}@{{ resolver_address }}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ rs_tmp }}"
+        state: absent
+      when: rs_tmp is defined
+      check_mode: false

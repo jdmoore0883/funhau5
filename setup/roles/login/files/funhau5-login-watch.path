@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: when a password changes on the main server (passwd, chpasswd, the
+# Midway, a reset with qm guest passwd), pass the operator's hash on (T-034).
+[Unit]
+Description=Funhau5: watch for password changes
+
+[Path]
+PathChanged=/etc/shadow
+Unit=funhau5-login-watch.service
+
+[Install]
+WantedBy=multi-user.target

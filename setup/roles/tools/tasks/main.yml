@@ -1,0 +1,42 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The tools section: upgrades the system, installs the main server's tools
+# and turns on automatic security updates (never an automatic reboot). The
+# Midway's packages and the certificate come from the base section; the
+# desktop and Firefox from the desktop section (T-083). It never reboots;
+# setup.sh reports a pending reboot at the end.
+
+- name: Upgrade the system (full upgrade)
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    lock_timeout: "{{ tools_apt_lock_timeout }}"
+
+- name: Install the main server's tools
+  ansible.builtin.apt:
+    name: "{{ tools_packages }}"
+    install_recommends: false
+    lock_timeout: "{{ tools_apt_lock_timeout }}"
+
+- name: Turn on daily security updates
+  ansible.builtin.copy:
+    src: 20auto-upgrades
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Never reboot after automatic updates
+  ansible.builtin.copy:
+    src: 52funhau5-no-reboot
+    dest: /etc/apt/apt.conf.d/52funhau5-no-reboot
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Remove the old tools summary (the certificate's is base-summary.txt now)
+  ansible.builtin.file:
+    path: "{{ funhau5_setup_dir }}/tools-summary.txt"
+    state: absent

@@ -1,0 +1,35 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): add one firewall rule (not applied here).
+# In: opn_sync_new (OPNsense rule fields), opn_sync_api (filter, the default,
+#     source_nat or d_nat), opn_sync_descr (the description field).
+
+- name: "Add the rule: {{ opn_sync_new[opn_sync_descr | default('description')] }}"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "firewall/{{ opn_sync_api | default('filter') }}/add_rule"
+    opn_method: POST
+    opn_body:
+      rule: "{{ opn_rule_nested }}"
+    # Fields named "a.b" (port forwards' source and destination) are sent
+    # nested: {"a": {"b": ...}}.
+    opn_rule_nested: >-
+      {%- set ns = namespace(r={}) -%}
+      {%- for k, v in opn_sync_new.items() -%}
+      {%- if '.' in k -%}
+      {%- set a = k.split('.', 1)[0] -%}{%- set b = k.split('.', 1)[1] -%}
+      {%- set ns.r = ns.r | combine({a: (ns.r[a] | default({})) | combine({b: v})}) -%}
+      {%- else -%}
+      {%- set ns.r = ns.r | combine({k: v}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.r }}
+
+- name: Stop if OPNsense didn't take it
+  ansible.builtin.fail:
+    msg: >-
+      The firewall didn't take the rule "{{ opn_sync_new[opn_sync_descr | default('description')] }}" (answer {{ opn_status }}):
+      {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+  when: opn_status | int != 200 or opn_json.result | default('') != 'saved'

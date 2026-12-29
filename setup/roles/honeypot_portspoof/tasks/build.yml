@@ -1,0 +1,309 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point build: sets Portspoof up inside a fresh guest, over SSH as
+# root with the one-time build key (the runner's play on host "guest").
+# The guest is in its build window: out through WAN 2, DNS through the
+# firewall's redirect. In order:
+#   1. Python (for Ansible), a neutral hostname that Proxmox leaves alone;
+#   2. packages; postfix removed; Portspoof's own user;
+#   3. the pinned source, checked against its SHA-256, compiled, installed
+#      under neutral names, with the signature file only (no fuzzer, no
+#      exploit payloads);
+#   4. a systemd service (its own user, no privileges, more open files),
+#      the log and its rotation, and an nftables ruleset that sends every
+#      TCP port to its one port, except the SSH port for the main server;
+#      both enabled, not started (they start with the guest's next start,
+#      after the build);
+#   5. the log stream (module-contract.md): the core's account (a shell,
+#      allowed to read the log), its key with the core's forced command
+#      (installed as given), and the SSH server's settings (keys only, that
+#      one account, no forwarding);
+#   6. the build tools and folder removed; a last step, a few seconds after
+#      this entry point ends, removes Python (if the build added it), the
+#      build key and the package lists, and restarts the SSH server with
+#      its new settings (it stays, for the log stream).
+# Results: out/results.yml (detail, version; no requests).
+
+- name: Check the input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Install Python, if it isn't there (for Ansible)
+  ansible.builtin.raw: >-
+    if test -x /usr/bin/python3; then echo 'python: there'; else
+    apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-minimal && echo 'python: added'; fi
+  register: ps_python
+  changed_when: "'python: added' in ps_python.stdout"
+
+- name: The hostname
+  ansible.builtin.copy:
+    dest: /etc/hostname
+    content: "{{ funhau5_input.guest.hostname }}\n"
+    mode: "0644"
+
+- name: The hosts file
+  ansible.builtin.copy:
+    dest: /etc/hosts
+    mode: "0644"
+    content: |
+      127.0.0.1	localhost
+      127.0.1.1	{{ funhau5_input.guest.hostname }}
+
+# Proxmox writes its own name into these at every start unless told not to.
+- name: Keep Proxmox from rewriting them
+  ansible.builtin.copy:
+    dest: "/etc/.pve-ignore.{{ item }}"
+    content: ""
+    mode: "0644"
+  loop: [hostname, hosts]
+
+- name: Use the hostname now
+  ansible.builtin.command:
+    argv: [hostname, "{{ funhau5_input.guest.hostname }}"]
+  changed_when: true
+
+- name: Packages
+  ansible.builtin.apt:
+    name: "{{ ps_build_packages + ps_packages }}"
+    state: present
+    update_cache: true
+    install_recommends: false
+
+- name: Remove what isn't needed
+  ansible.builtin.apt:
+    name: "{{ ps_remove_packages }}"
+    state: absent
+    purge: true
+    autoremove: true
+
+- name: Its own group
+  ansible.builtin.group:
+    name: "{{ ps_user }}"
+    system: true
+
+- name: Its own user (no login, no home)
+  ansible.builtin.user:
+    name: "{{ ps_user }}"
+    group: "{{ ps_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+
+- name: Build folder
+  ansible.builtin.file:
+    path: "{{ ps_build_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Download the source (pinned, checked)
+  ansible.builtin.get_url:
+    url: "{{ ps_source_url }}"
+    dest: "{{ ps_build_dir }}/source.tar.gz"
+    checksum: "sha256:{{ ps_source_sha256 }}"
+    mode: "0600"
+    timeout: 60
+
+- name: Unpack it
+  ansible.builtin.unarchive:
+    src: "{{ ps_build_dir }}/source.tar.gz"
+    dest: "{{ ps_build_dir }}"
+    remote_src: true
+    extra_opts: [--strip-components=1]
+
+- name: Configure the build
+  ansible.builtin.command:
+    argv: [cmake, -S, "{{ ps_build_dir }}", -B, "{{ ps_build_dir }}/out", -DCMAKE_BUILD_TYPE=Release]
+  changed_when: true
+
+- name: Compile it
+  ansible.builtin.command:
+    argv: [cmake, --build, "{{ ps_build_dir }}/out", --parallel, "1"]
+  changed_when: true
+
+- name: Install the program
+  ansible.builtin.copy:
+    src: "{{ ps_build_dir }}/out/src/portspoof"
+    dest: "{{ ps_binary }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Data folder
+  ansible.builtin.file:
+    path: "{{ ps_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the signature file
+  ansible.builtin.copy:
+    src: "{{ ps_build_dir }}/tools/portspoof_signatures"
+    dest: "{{ ps_data_dir }}/signatures"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Log folder
+  ansible.builtin.file:
+    path: "{{ ps_log_dir }}"
+    state: directory
+    owner: "{{ ps_user }}"
+    group: "{{ ps_user }}"
+    mode: "0750"
+
+- name: Log rotation
+  ansible.builtin.template:
+    src: logrotate.j2
+    dest: "/etc/logrotate.d/{{ ps_service }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The service
+  ansible.builtin.template:
+    src: service.j2
+    dest: "/etc/systemd/system/{{ ps_service }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The nftables ruleset (every TCP port to the service)
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check the ruleset
+  ansible.builtin.command:
+    argv: [nft, -c, -f, /etc/nftables.conf]
+  changed_when: false
+
+- name: Enable the ruleset and the service (they start with the guest)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: true
+  loop: [nftables, "{{ ps_service }}"]
+
+- name: Check that the program starts
+  ansible.builtin.command:
+    argv: ["{{ ps_binary }}", -h]
+  register: ps_help
+  changed_when: false
+  failed_when: "'Usage' not in ps_help.stdout"
+
+# The log stream: the account the main server logs in as. It needs a shell
+# (the SSH server runs the forced command through it) and may read the log
+# (the service's group); it can't change its own key.
+- name: The log stream's account
+  ansible.builtin.user:
+    name: "{{ funhau5_input.stream.user }}"
+    system: true
+    shell: /bin/sh
+    home: "{{ ps_stream_home }}"
+    create_home: false
+    groups: ["{{ ps_user }}"]
+    append: true
+
+- name: Its home and SSH folder (root-owned)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ ps_stream_home }}", "{{ ps_stream_home }}/.ssh"]
+
+- name: Its one key, with the forced command
+  ansible.builtin.copy:
+    dest: "{{ ps_stream_home }}/.ssh/authorized_keys"
+    content: "{{ funhau5_input.stream.authorized_key }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The forced command's folder
+  ansible.builtin.file:
+    path: "{{ funhau5_input.stream.command_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The forced command (the core's, as given)
+  ansible.builtin.copy:
+    src: "{{ funhau5_handover }}/in/{{ funhau5_input.stream.command_file }}"
+    dest: "{{ funhau5_input.stream.command_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The SSH server's settings (used once it restarts)
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/local.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check the SSH server's settings
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -t]
+  changed_when: false
+
+- name: Keep the SSH server through the clean-up (marked as wanted)
+  ansible.builtin.command:
+    argv: [apt-mark, manual, openssh-server]
+  register: ps_mark
+  changed_when: "'set to manually installed' in ps_mark.stdout"
+
+- name: Remove the build tools
+  ansible.builtin.apt:
+    name: "{{ ps_build_packages }}"
+    state: absent
+    purge: true
+    autoremove: true
+
+- name: Remove the build folder
+  ansible.builtin.file:
+    path: "{{ ps_build_dir }}"
+    state: absent
+
+# The build key and Python go a few seconds after this entry point ends
+# (this connection needs them until then); the SSH server then restarts
+# with the settings above, as a plain service on its own port. The core
+# waits until the build key is refused before it closes the build window.
+- name: Remove the build key and Python, restart SSH, shortly after the build
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - --on-active=10
+      - --unit=apt-tidy
+      - /bin/sh
+      - -c
+      - >-
+        rm -rf /root/.ssh /root/.ansible /root/.bash_history;
+        export DEBIAN_FRONTEND=noninteractive;
+        {{ 'apt-get purge -y -q python3-minimal;' if 'python: added' in ps_python.stdout else '' }}
+        apt-get autoremove -y -q --purge;
+        apt-get clean;
+        rm -rf /var/lib/apt/lists/*;
+        systemctl disable --now ssh.socket 2>/dev/null;
+        systemctl enable ssh.service;
+        systemctl restart ssh.service
+  changed_when: true
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ funhau5_handover }}/out/results.yml"
+    mode: "0600"
+    content: "{{ {'requests': [], 'version': ps_commit[:12], 'detail': 'built from ' ~ ps_commit[:12] ~ ', build key removed shortly'} | to_nice_yaml }}"
+  delegate_to: localhost

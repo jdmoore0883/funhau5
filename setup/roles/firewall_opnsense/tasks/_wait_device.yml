@@ -1,0 +1,32 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, add_segment's loop): one look at whether
+# OPNsense offers the new NIC for assignment yet. Right after a NIC is added
+# to the running VM, FreeBSD sees it before OPNsense's list of assignable
+# devices does, and an assignment then fails ("Option [] not in list").
+# In: opn_seg_if, opn_wait_try. Out: opn_dev_offered.
+#
+# Ansible decides which repeats of a looped include run before the first one
+# does, so the loop's own "when" can't end it early: each repeat checks for
+# itself and, once opn_dev_offered is set, does nothing (no call, no pause).
+
+- name: Look once more, if still needed
+  when: not opn_dev_offered | default(false) | bool
+  block:
+    - name: "Wait a moment before looking again ({{ opn_wait_try }})"
+      ansible.builtin.pause:
+        seconds: 5
+      when: opn_wait_try | int > 0
+
+    - name: Ask OPNsense which devices it offers for assignment
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: interfaces/assignment/get_item
+
+    - name: Is the NIC offered?
+      ansible.builtin.set_fact:
+        opn_dev_offered: >-
+          {{ opn_status | int == 200 and ((opn_json.interface | default({})).if | default({})) is mapping
+          and opn_seg_if in (opn_json.interface.if | default({})) }}

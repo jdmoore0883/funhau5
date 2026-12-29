@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright (C) 2026 jdmoore0883
+ *
+ * Retrowave: an 80s neon sunset. Hot pink, electric cyan and sunset
+ * orange on deep indigo.
+ * Fonts (licences in fonts/): Rye (SIL Open Font License 1.1, unmodified),
+ * Inter and JetBrains Mono (SIL Open Font License 1.1, subset to Latin,
+ * WOFF2), White Rabbit (MIT licence, unmodified).
+ */
+
+@font-face {
+  font-family: "Rye";
+  src: url("fonts/rye.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "White Rabbit";
+  src: url("fonts/white-rabbit.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  /* Surfaces */
+  --ground: #120a26;
+  --panel: #1d1139;
+  --bar: #180d31;
+  --line: #45307c;
+  --line-soft: #2b1b53;
+
+  /* Text */
+  --text: #f6edff;
+  --text-soft: #d9c9f5;
+  --muted: #ac99d7;
+  --faint: #6e5d9a;
+
+  /* Hot pink, electric cyan */
+  --accent: #ff4fb8;
+  --accent-hover: #ff8fd4;
+  --accent-deep: #d42e93;
+  --accent-ink: #180d31;
+  --stripe-a: #ff4fb8;
+  --stripe-b: #2de2ff;
+
+  /* States */
+  --ok: #4dfbd8;
+  --ok-bg: rgb(77 251 216 / 13%);
+  --warn: #ffa64d;
+  --warn-bg: rgb(255 166 77 / 15%);
+  --error: #ff5468;
+  --error-bg: rgb(255 84 104 / 15%);
+  --idle-bg: #2b1b53;
+
+  /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). Neon terminal green, laser red */
+  --wan1-ip: #39ff9c;
+  --wan2-ip: #ff4d5e;
+
+  /* Fonts */
+  --font-display: "Rye", Georgia, serif;
+  --font-text: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-wan1-ip: "White Rabbit", var(--font-mono);
+  --font-wan2-ip: "Rye", var(--font-display);
+}

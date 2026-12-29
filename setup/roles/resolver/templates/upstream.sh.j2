@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Run as root inside the DNS resolver, from its standard input (the resolver
+# role's upstream.yml). Prints "upstream: ok", or why not (exit code 3).
+
+conf=/etc/unbound/unbound.conf.d/upstream.conf
+name={{ resolver_check_name }}
+
+# One address from the server given, within about 3 seconds.
+asks() {
+  dig +time=3 +tries=1 +short "@$1" "$name" A 2>/dev/null </dev/null | grep -qE '^[0-9.]+$'
+}
+
+# The same, tried for a while (Unbound has just started).
+works() {
+  tries=0
+  while [ "$tries" -lt 6 ]; do
+    asks 127.0.0.1 && return 0
+    tries=$((tries + 1))
+    sleep 2
+  done
+  return 1
+}
+
+main() {
+  for server in {{ resolver_servers | join(' ') }}; do
+    if ! asks "$server" && ! asks "$server"; then
+      echo "$server doesn't answer DNS queries from the resolver. Nothing was changed."
+      exit 3
+    fi
+  done
+
+  old=$(mktemp) || exit 1
+  trap 'rm -f "$old"' EXIT
+  had=no
+  if [ -e "$conf" ]; then
+    cp "$conf" "$old" || exit 1
+    had=yes
+  fi
+
+  umask 022
+  cat >"$conf" <<'END_OF_CONF'
+{% include 'upstream.conf.j2' %}
+
+END_OF_CONF
+
+  why=
+  if ! unbound-checkconf >/dev/null 2>&1; then
+    why="Unbound refused the new settings."
+  elif ! systemctl restart unbound; then
+    why="Unbound didn't start with the new settings."
+  elif ! works; then
+    why="Lookups failed with the new settings (a server that breaks DNSSEC does that)."
+  fi
+  if [ -z "$why" ]; then
+    echo "upstream: ok"
+    exit 0
+  fi
+
+  if [ "$had" = yes ]; then
+    cat "$old" >"$conf"
+  else
+    rm -f "$conf"
+  fi
+  systemctl restart unbound
+  if works; then
+    echo "$why The old setting was put back."
+  else
+    echo "$why The old setting was put back, but lookups fail with it too: check WAN 2."
+  fi
+  exit 3
+}
+
+main

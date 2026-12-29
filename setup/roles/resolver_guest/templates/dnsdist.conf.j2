@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright (C) 2026 jdmoore0883
+--
+-- Written by Funhau5 Stage 2; rewritten on every run.
+-- DNS for the honeypots. Every query and every reply is logged (dnstap),
+-- then Unbound (127.0.0.1) answers. Nothing is ever blocked: a honeypot
+-- without internet access still has its query looked up and logged, but its
+-- reply is dropped. Only the addresses on the allow list get replies (changed
+-- without a restart: dnsdist -c -e 'reloadAllowList()').
+
+setLocal('{{ resolver_address }}:53')
+setACL({'{{ resolver_clients }}'})
+setSecurityPollSuffix('')
+
+newServer({address = '127.0.0.1:53', name = 'unbound'})
+
+controlSocket('{{ resolver_guest_console }}')
+setConsoleACL('127.0.0.1/32')
+setKey('{{ rg_console_key.content | b64decode | trim }}')
+
+-- The log: every query, and every reply as it came back (before any drop).
+dnstap = newFrameStreamUnixLogger('{{ resolver_guest_dnstap_socket }}')
+addAction(AllRule(), DnstapLogAction('{{ resolver_name }}', dnstap))
+addResponseAction(AllRule(), DnstapLogResponseAction('{{ resolver_name }}', dnstap))
+
+-- The same again for dnslog (one JSON line per lookup, streamed by the main
+-- server); its replies say whether the allow list below stops them.
+dnslog = newFrameStreamUnixLogger('{{ resolver_guest_dnslog_socket }}')
+
+-- The allow list: the honeypots that get replies. Empty or missing: none do.
+-- The resolver's own address always does (Stage 2's checks ask from there).
+allowed = newNMG()
+function reloadAllowList()
+  local fresh = newNMG()
+  local count = 0
+  fresh:addMask('{{ resolver_address }}/32')
+  local f = io.open('{{ resolver_guest_allow_list }}', 'r')
+  if f then
+    for line in f:lines() do
+      line = line:gsub('#.*', ''):gsub('%s+', '')
+      if line ~= '' then
+        fresh:addMask(line)
+        count = count + 1
+      end
+    end
+    f:close()
+  end
+  allowed = fresh
+  return 'allowed: ' .. count
+end
+reloadAllowList()
+
+addAction(AllRule(), DnstapLogAction('{{ resolver_name }}', dnslog))
+addResponseAction(AllRule(), DnstapLogResponseAction('{{ resolver_name }}', dnslog, function(dr, tap)
+  if not allowed:match(dr.remoteaddr) then
+    tap:setExtra('dropped')
+  end
+end))
+
+addResponseAction(AllRule(), LuaResponseAction(function(dr)
+  if not allowed:match(dr.remoteaddr) then
+    return DNSResponseAction.Drop, ''
+  end
+  return DNSResponseAction.None, ''
+end))

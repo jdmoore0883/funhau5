@@ -1,0 +1,32 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The most seen sources and ports (the resolver: honeypots and names)
+    in the range; each one filters the events. where: {"page" endpoint, "args", and "events_args"
+    if the events are on another tab}. #}
+{%- from "parts/flags.html" import flags %}
+{%- set r = filters.range %}
+<section class="section">
+  <h2 class="subheading">Most seen ({{ ranges[r][2] }})</h2>
+  <div class="charts">
+    {%- for key, title, items in ([('src', 'Honeypots', listing.top_src), ('name', 'Names', listing.top_name)] if listing.dns else [('src', 'Sources', listing.top_src), ('port', 'Ports', listing.top_port)]) %}
+    <div class="panel">
+      <table class="table table-compact">
+        <thead><tr><th>{{ title[:-1] }}</th><th class="num">Hits</th><th><span class="visually-hidden">Share</span></th></tr></thead>
+        <tbody>
+          {%- set most = items[0][1] if items else 1 %}
+          {%- for value, hits in items %}
+          {%- set on = listing.flags.get(value, []) if key == 'name' else [] %}
+          <tr{% if on %} class="flagged flag-{{ on[0].color }}"{% endif %}>
+            <td class="detail"><a href="{{ url_for(where.page, range=r, **dict(where.events_args | default(where.args), **{key: value})) }}#events">{{ value }}</a>{{ flags(on) }}</td>
+            <td class="num">{{ '{:,}'.format(hits) }}</td>
+            <td><meter min="0" max="{{ most }}" value="{{ hits }}"></meter></td>
+          </tr>
+          {%- else %}
+          <tr><td colspan="3" class="muted">None in this range.</td></tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endfor %}
+  </div>
+</section>

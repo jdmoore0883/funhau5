@@ -1,0 +1,82 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by _policy.yml): source NAT for one
+# segment. Source NAT is in hybrid mode: OPNsense's automatic rules stay for
+# LAN 1, and this module adds its own. For every uplink the segment's rules
+# send traffic through (via: <segment>), one rule translates the segment's
+# network to that uplink's address, on that uplink only (group
+# "Funhau5 <SEGMENT>" in the source NAT rules). Nothing is applied here.
+# In:  opn_pol_seg, opn_seg_idents, funhau5_input.rules.
+# Out: opn_pol_changed, opn_pol_detail (as _rules_sync.yml).
+
+- name: Ask OPNsense for its source NAT mode
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: firewall/source_nat/get
+
+- name: Keep the mode
+  ansible.builtin.set_fact:
+    opn_snat_mode: >-
+      {%- set ns = namespace(m='') -%}
+      {%- for k, v in (((opn_json.filter | default({})).general | default({})).snat_mode | default({})).items()
+        if v is mapping and (v.selected | default(0) | int) == 1 -%}{%- set ns.m = k -%}{%- endfor -%}
+      {{ ns.m }}
+
+- name: Stop if OPNsense didn't give its source NAT mode
+  ansible.builtin.fail:
+    msg: "The firewall didn't give its source NAT mode (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+  when: opn_status | int != 200 or opn_snat_mode == ''
+
+- name: Set source NAT to hybrid
+  when: opn_snat_mode != 'hybrid'
+  block:
+    - name: "Set source NAT to hybrid (was {{ opn_snat_mode }})"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: firewall/source_nat/set
+        opn_method: POST
+        opn_body:
+          filter:
+            general:
+              snat_mode: hybrid
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't set source NAT to hybrid (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_pol_changed: true
+        opn_pol_detail: "{{ opn_pol_detail + ['source NAT: hybrid (was ' ~ opn_snat_mode ~ ')'] }}"
+
+- name: The segment's source NAT rules
+  ansible.builtin.set_fact:
+    opn_snat_out: "{{ opn_snat_text }}"
+  vars:
+    opn_snat_vias: >-
+      {{ funhau5_input.rules[opn_pol_seg] | default([]) | selectattr('via', 'defined')
+      | map(attribute='via') | unique | list }}
+    opn_snat_text: |-
+      {%- set ns = namespace(out=[]) -%}
+      {%- for via in opn_snat_vias -%}
+      {%- set ns.out = ns.out + [{
+        'enabled': '1', 'nonat': '0', 'interface': opn_seg_idents[via], 'ipprotocol': 'inet',
+        'protocol': 'any', 'source_net': opn_seg_idents[opn_pol_seg], 'source_not': '0', 'source_port': '',
+        'destination_net': 'any', 'destination_not': '0', 'destination_port': '',
+        'target': opn_seg_idents[via] ~ 'ip', 'target_port': '', 'log': '1',
+        'name': opn_pol_seg | upper ~ ' out through ' ~ via | upper}] -%}
+      {%- endfor -%}
+      JSON:{{ ns.out | to_json }}
+
+- name: "Sync the source NAT rules for segment {{ opn_pol_seg | upper }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_api: source_nat
+    opn_sync_group: "{{ opn_pol_seg | upper }}"
+    opn_sync_base: "{{ 10000 + (funhau5_input.segments | selectattr('name', 'equalto', opn_pol_seg) | map(attribute='nic') | first | int) * 100 }}"
+    opn_sync_rules: "{{ opn_snat_out[5:] | from_json }}"

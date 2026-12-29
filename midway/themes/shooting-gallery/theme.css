@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright (C) 2026 jdmoore0883
+ *
+ * Shooting Gallery: the light theme. A wild west saloon at midday: sun-bleached
+ * sand and planks, trimmed in dark polished walnut.
+ * Warm off-white, never pure white.
+ * Fonts (licences in fonts/): Rye (SIL Open Font License 1.1, unmodified),
+ * Inter and JetBrains Mono (SIL Open Font License 1.1, subset to Latin,
+ * WOFF2), White Rabbit (MIT licence, unmodified).
+ */
+
+@font-face {
+  font-family: "Rye";
+  src: url("fonts/rye.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "White Rabbit";
+  src: url("fonts/white-rabbit.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces: desert sand, sun-bleached planks, a weathered porch, dark wood trim */
+  --ground: #ede3d0;
+  --panel: #faf6ee;
+  --bar: #dccbab;
+  --line: #8c6440;
+  --line-soft: #bf9f72;
+
+  /* Text: dark wood */
+  --text: #2a1c12;
+  --text-soft: #4b3626;
+  --muted: #735a43;
+  --faint: #9c8670;
+
+  /* Dark polished walnut; dark wood and sand porch planks */
+  --accent: #5e2a12;
+  --accent-hover: #7d3a1a;
+  --accent-deep: #44200d;
+  --accent-ink: #fbf0dc;
+  --stripe-a: #4a2a16;
+  --stripe-b: #ecd4a4;
+
+  /* States: cactus, lamp oil, rust */
+  --ok: #23684b;
+  --ok-bg: rgb(35 104 75 / 12%);
+  --warn: #8a4f05;
+  --warn-bg: rgb(196 128 20 / 16%);
+  --error: #b0281f;
+  --error-bg: rgb(176 40 31 / 11%);
+  --idle-bg: #e2d1b2;
+
+  /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). Cactus green, rust red */
+  --wan1-ip: #24683f;
+  --wan2-ip: #ad3a1e;
+
+  /* Flag colours, darkened to read on a light ground */
+  --flag-red: #c0392b;
+  --flag-orange: #a8520a;
+  --flag-yellow: #8a6d00;
+  --flag-green: #2e8050;
+  --flag-blue: #2a6aa8;
+  --flag-purple: #7748b0;
+  --flag-pink: #b83c86;
+  --flag-grey: #6c6872;
+
+  /* Fonts */
+  --font-display: "Rye", Georgia, serif;
+  --font-text: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-wan1-ip: "White Rabbit", var(--font-mono);
+  --font-wan2-ip: "Rye", var(--font-display);
+}

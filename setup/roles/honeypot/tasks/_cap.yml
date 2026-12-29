@@ -1,0 +1,35 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Set the cap on the guest's network interface (Proxmox's rate limit, both
+# directions), or take it off. It applies at once, running or stopped. The
+# rest of the interface's settings are sent back as they were.
+# In: hp_cap_mbit (Mbit/s, 0 for none), hp_cap_node, hp_vmid.
+
+- name: "Read the guest's interface ({{ hp_vmid }})"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ hp_cap_node }}/lxc/{{ hp_vmid }}/config"
+
+- name: Keep it, without its cap
+  ansible.builtin.set_fact:
+    hp_cap_net: "{{ pve_data.net0 | default('') | regex_replace(',rate=[^,]*', '') }}"
+
+- name: Stop if it has none
+  ansible.builtin.fail:
+    msg: "The guest {{ hp_vmid }} has no interface net0. Check it in Proxmox."
+  when: hp_cap_net is not search('(^|,)bridge=')
+
+# Proxmox counts in MiB/s: 100 Mbit/s is 11.9209.
+- name: "Cap it at {{ (hp_cap_mbit ~ ' Mbit/s') if hp_cap_mbit | int > 0 else 'nothing (no cap)' }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ hp_cap_node }}/lxc/{{ hp_vmid }}/config"
+    pve_form:
+      net0: >-
+        {{ hp_cap_net }}{{ (',rate=' ~ '%.4f' | format((hp_cap_mbit | int) * 125000 / 1048576)) if hp_cap_mbit | int > 0 else '' }}

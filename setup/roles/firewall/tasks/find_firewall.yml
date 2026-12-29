@@ -1,0 +1,48 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall VM, if there is one: found by name among the VMs the token
+# sees (its own pool's, funhau5-firewall; an older one in funhau5's), and checked for the funhau5 tag. Proxmox is the
+# record; nothing is kept between runs.
+
+- name: List the VMs again
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: /cluster/resources?type=vm
+
+- name: Find the firewall VM by name
+  ansible.builtin.set_fact:
+    fw_found: "{{ pve_data | selectattr('type', 'equalto', 'qemu') | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', firewall_name) | list }}"
+
+- name: Stop if there is more than one
+  ansible.builtin.fail:
+    msg: >-
+      More than one VM named {{ firewall_name }} in the '{{ firewall_vm_pool }}' pool
+      ({{ fw_found | map(attribute='vmid') | join(', ') }}). Remove the extra ones, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: fw_found | length > 1
+
+- name: Stop if it wasn't made by Stage 2
+  ansible.builtin.fail:
+    msg: >-
+      VM {{ fw_found[0].vmid }} is named {{ firewall_name }} but lacks the funhau5 tag, so Stage 2
+      didn't make it. Rename or remove it, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when:
+    - fw_found | length == 1
+    - "'funhau5' not in (fw_found[0].tags | default('')).split(';')"
+
+- name: Keep what was found
+  ansible.builtin.set_fact:
+    fw_vmid: "{{ (fw_found[0].vmid | string) if fw_found | length == 1 else '' }}"
+    fw_vm_status: "{{ fw_found[0].status | default('unknown') if fw_found | length == 1 else '' }}"
+    fw_uplink_nic: "net{{ fw_manifest.vm.nics.index('uplink') }}"
+
+- name: "Dry run: firewall VM"
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would build the firewall VM ' ~ firewall_name ~ ' (' ~ fw_manifest.title | default(firewall_module) ~ ')')
+      if fw_vmid == '' else ('Firewall VM: ' ~ fw_vmid ~ ' (' ~ firewall_name ~ '), ' ~ fw_vm_status ~ ': kept') }}
+  changed_when: fw_vmid == ''
+  when: ansible_check_mode

@@ -1,0 +1,76 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A log folder's events: filters, the list and the pager. The filters and
+    the pager swap only this section (and keep the address bar in step).
+    where: {"page": the full page's endpoint, "part": this part's endpoint,
+    "args": what names the folder, e.g. {"module": ...} or {"folder": ...}} #}
+{%- from "parts/pager.html" import pager %}
+{%- from "parts/flags.html" import flags %}
+{%- set r = filters.range %}
+{%- set keep = dict(where.args, range=r, src=filters.src, port=filters.port, name=filters.name, flagged='1' if filters.flagged else none) %}
+<section class="section" id="events">
+  <h2 class="subheading">{{ 'Lookups' if listing.dns else 'Events' }}</h2>
+  <form class="form form-row" method="get" action="{{ url_for(where.page, **where.args) }}"
+    hx-get="{{ url_for(where.part, **dict(where.args, tab=none)) }}" hx-target="#events" hx-swap="outerHTML">
+    {%- if where.args.tab %}<input type="hidden" name="tab" value="{{ where.args.tab }}">{% endif %}
+    <label for="f-range">Range</label>
+    <select id="f-range" name="range">
+      {%- for key, spec in ranges.items() %}
+      <option value="{{ key }}"{% if key == r %} selected{% endif %}>{{ spec[2] }}</option>
+      {%- endfor %}
+    </select>
+    <label for="f-src">{{ 'Honeypot' if listing.dns else 'Source' }}</label>
+    <input id="f-src" class="input-small" name="src" value="{{ filters.src or '' }}" maxlength="45" placeholder="any address">
+    {%- if listing.dns %}
+    <label for="f-name">Name</label>
+    <input id="f-name" name="name" value="{{ filters.name or '' }}" maxlength="255" placeholder="any, e.g. example.com">
+    <label><input type="checkbox" name="flagged" value="1"{{ ' checked' if filters.flagged }}> Flagged only</label>
+    {%- else %}
+    <label for="f-port">Port</label>
+    <input id="f-port" class="input-small" name="port" value="{{ filters.port if filters.port is not none else '' }}" inputmode="numeric" maxlength="5" placeholder="any">
+    {%- endif %}
+    {%- if listing.page %}<input type="hidden" name="size" value="{{ listing.page.size }}">{% endif %}
+    <button class="button" type="submit">Show</button>
+    <a class="button button-quiet" href="{{ url_for(where.page, **where.args) }}#events">Clear</a>
+  </form>
+  {%- for e in errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
+  {%- if listing.error %}<p class="alert" role="alert">{{ listing.error }}</p>{% endif %}
+  {%- if listing.page %}{{ pager(listing.page, where.page, keep, target='#events', part=where.part) }}{% endif %}
+  <div class="table-wrap">
+    <table class="table table-compact">
+      {%- if listing.dns %}
+      <thead><tr><th>Time (UTC)</th><th>Honeypot</th><th>Name</th><th>Type</th><th>Result</th><th>Answers</th></tr></thead>
+      <tbody>
+        {%- for e in listing.rows %}
+        <tr{% if not e.parsed %} class="unparsed"{% elif e.flags.color %} class="flagged flag-{{ e.flags.color }}"{% endif %}>
+          <td class="num">{{ e.t | clock | replace(' UTC', '') }}</td>
+          <td>{{ e.src or '–' }}</td>
+          <td class="detail">{{ e.name or '–' }}{{ flags(e.flags.on) }}</td>
+          <td>{{ e.rtype or '–' }}</td>
+          <td>{{ e.result or '–' }}{% if e.dropped %}<div class="sub">reply dropped</div>{% endif %}</td>
+          <td class="detail">{% if not e.parsed %}<span class="muted">unparsed:</span> {{ e.detail or '' }}{% else %}{% for a, on in e.flags.answers %}<div>{{ a }}{{ flags(on) }}</div>{% endfor %}{% endif %}</td>
+        </tr>
+        {%- else %}
+        <tr><td colspan="6" class="muted">No lookups{% if filters.src or filters.name or filters.flagged %} that match{% endif %} in this range.</td></tr>
+        {%- endfor %}
+      </tbody>
+      {%- else %}
+      <thead><tr><th>Time (UTC)</th><th>Source</th><th class="num">Source port</th><th class="num">Port</th><th>Detail</th></tr></thead>
+      <tbody>
+        {%- for e in listing.rows %}
+        <tr{% if not e.parsed %} class="unparsed"{% endif %}>
+          <td class="num">{{ e.t | clock | replace(' UTC', '') }}</td>
+          <td>{{ e.src or '–' }}</td>
+          <td class="num">{{ e.sport if e.sport is not none else '–' }}</td>
+          <td class="num">{{ e.port if e.port is not none else '–' }}</td>
+          <td class="detail">{% if not e.parsed %}<span class="muted">unparsed:</span> {% endif %}{{ e.detail or '' }}</td>
+        </tr>
+        {%- else %}
+        <tr><td colspan="5" class="muted">No events{% if filters.src or filters.port is not none %} that match{% endif %} in this range.</td></tr>
+        {%- endfor %}
+      </tbody>
+      {%- endif %}
+    </table>
+  </div>
+  {%- if listing.page and listing.page.pages > 1 %}{{ pager(listing.page, where.page, keep, target='#events', part=where.part) }}{% endif %}
+</section>

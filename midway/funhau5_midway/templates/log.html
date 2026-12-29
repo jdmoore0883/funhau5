@@ -1,0 +1,55 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{% block title %}Logs: {{ f.title }}{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="{{ url_for('main.dygraphs', name='dygraph.min.css') }}">
+  <script src="{{ url_for('main.dygraphs', name='dygraph.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='charts.js') }}" defer></script>
+{%- endblock %}
+{% block content %}
+{%- set s = f.summary or {} %}
+<section class="section">
+  <p class="sub"><a href="{{ url_for('main.logs_list') }}">Logs</a> ›</p>
+  <h1 class="heading">{{ f.title }}</h1>
+  <p class="sub">{{ f.module or 'Unknown module' }} · {{ f.segment }} · folder {{ f.folder }}</p>
+  <div class="panel device-state">
+    <div>
+      <span class="pill pill-{{ f.state }}">{{ f.state }}</span>
+      {%- if live_module %} <a class="sub" href="{{ url_for('main.honeypot_page', module=live_module) }}">its honeypot's page</a>{% endif %}
+      {%- if f.dns and f.state == 'live' %} <a class="sub" href="{{ url_for('main.resolver_page') }}">the resolver's page</a>{% endif %}
+      {%- if job %} <a class="sub" href="{{ url_for('main.job_detail', job_id=job.id) }}">delete {{ 'running' if job.state == 'running' else 'waiting' }}</a>{% endif %}
+    </div>
+    {%- if f.state == 'kept' and not job %}
+    <div class="row-actions">
+      <details class="confirm" id="delete-logs">
+        <summary class="button button-quiet">Delete</summary>
+        <form method="post" action="{{ url_for('main.log_delete', folder=f.folder) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <p class="sub">Delete these logs for good? Its events, its folder and its quota go.</p>
+          <button class="button button-danger" type="submit">Yes, delete them</button>
+        </form>
+      </details>
+    </div>
+    {%- endif %}
+  </div>
+  <div class="host-strip panel" aria-label="Logs">
+    <div class="tile"><div class="tile-label">Created</div><div class="tile-value num">{{ f.created | clock | replace(' UTC', '') }}</div>{% if f.vmid %}<div class="sub">guest {{ f.vmid }}</div>{% endif %}</div>
+    {%- if f.deleted %}
+    <div class="tile"><div class="tile-label">Honeypot deleted</div><div class="tile-value num">{{ f.deleted | clock | replace(' UTC', '') }}</div></div>
+    {%- endif %}
+    <div class="tile"><div class="tile-label">Events kept</div><div class="tile-value num">{{ '{:,}'.format(s.events | int) if s.events is defined else '–' }}</div>{% if s.db_bytes is defined %}<div class="sub">{{ s.db_bytes | nbytes }}</div>{% endif %}</div>
+    <div class="tile"><div class="tile-label">Last event</div><div class="tile-value num">{{ s.last_event | ago if s.last_event else '–' }}</div></div>
+    <div class="tile"><div class="tile-label">Retention</div><div class="tile-value num">{{ '{} days'.format(f.days) if f.days else '–' }}</div>{% if f.bytes %}<div class="sub">up to {{ f.bytes | nbytes }}</div>{% endif %}</div>
+    {%- if f.empty_by %}
+    <div class="tile"><div class="tile-label">Empty by</div><div class="tile-value num">{{ f.empty_by | clock | replace(' UTC', '') }}</div><div class="sub">kept logs age out too</div></div>
+    {%- endif %}
+  </div>
+</section>
+{%- set charts = [('hits', 'Lookups and honeypots' if f.dns else 'Hits and sources')] %}
+{%- set note = "Times in UTC." %}
+{% include "parts/over_time.html" %}
+{% include "parts/most_seen.html" %}
+{% include "parts/events.html" %}
+{% include "parts/retention.html" %}
+{% endblock %}

@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-ringmaster-sync: installed by Funhau5's Rollout. Started every
+# minute by funhau5-ringmaster-sync.timer: reads the operator's password hash
+# on the main server through its guest agent (in the same call as
+# funhau5-backgate's exchange with the Midway, when that is there) and, when
+# it differs, sets it for the host's Linux user of the same name, which the
+# operator's Proxmox web UI login uses. Only a SHA-256 or SHA-512 hash is
+# taken; the hash is never logged. Each message is logged once, until it
+# changes. Settings: the file below, written by Rollout.
+
+set -Eeuo pipefail
+export LC_ALL=C
+readonly CONF=/etc/funhau5/ringmaster-sync.conf
+readonly LAST=/run/funhau5-ringmaster-sync.last
+readonly PATTERN='^[$][56][$][./0-9A-Za-z$]{8,120}$'
+# shellcheck source=/dev/null
+. "$CONF"
+: "${VMID:?} ${USER_NAME:?} ${TAG:?} ${COMMENT:?} ${GATE_TOOL:?}"
+
+say() {
+  [[ $(cat "$LAST" 2>/dev/null) == "$1" ]] && return 0
+  printf '%s\n' "$1"
+  printf '%s' "$1" >"$LAST"
+}
+
+conf=$(qm config "$VMID" 2>/dev/null) || { say "VM $VMID is gone; nothing done."; exit 0; }
+grep -Eq "^tags: (.*;)?$TAG(;|\$)" <<<"$conf" || { say "VM $VMID isn't tagged $TAG; nothing done."; exit 0; }
+[[ $(qm status "$VMID") == "status: running" ]] || { say "VM $VMID isn't running; waiting."; exit 0; }
+# One guest exec for both: the back gate tool's exchange with the Midway (T-094)
+# brings the shadow line back too; without the tool, a call of its own.
+if [[ -x $GATE_TOOL ]]; then
+  line=$("$GATE_TOOL" --exchange --shadow "$USER_NAME") ||
+    { say "The main server's guest agent didn't answer; waiting."; exit 0; }
+  hash=$(awk -F: -v u="$USER_NAME" '$1 == u {print $2; exit}' <<<"$line")
+else
+  out=$(qm guest exec "$VMID" --timeout 20 -- getent shadow "$USER_NAME" 2>/dev/null) ||
+    { say "The main server's guest agent didn't answer; waiting."; exit 0; }
+  hash=$(perl -MJSON::PP -e '
+    local $/; my $d = decode_json(<STDIN>);
+    exit 0 if ($d->{exitcode} // 1) != 0;
+    my @f = split /:/, ($d->{"out-data"} // "");
+    print $f[1] if @f > 1 && $f[0] eq $ARGV[0];
+  ' "$USER_NAME" <<<"$out") || hash=""
+fi
+[[ $(getent passwd "$USER_NAME" | cut -d: -f5) == "$COMMENT" ]] ||
+  { say "The host's user $USER_NAME isn't Funhau5's; nothing done."; exit 0; }
+if [[ ! $hash =~ $PATTERN ]]; then
+  say "The main server's password for $USER_NAME isn't a SHA-256 or SHA-512 hash (locked, or another kind); the host keeps its own."
+  exit 0
+fi
+if [[ $(getent shadow "$USER_NAME" | cut -d: -f2) == "$hash" ]]; then
+  say "In step with the main server."
+  exit 0
+fi
+printf '%s:%s\n' "$USER_NAME" "$hash" | chpasswd -e
+rm -f "$LAST"
+say "$USER_NAME's password: taken from the main server."

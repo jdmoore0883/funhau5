@@ -1,0 +1,26 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): is the guest agent's plugin installed?
+# Out: opn_ga_installed, opn_ga_version. Stops if OPNsense doesn't answer.
+
+- name: Ask OPNsense for its packages and plugins
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: core/firmware/info
+
+- name: Stop if it didn't answer
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its plugins (answer {{ opn_status }}). Nothing was changed."
+  when: opn_status | int != 200
+
+- name: Keep the plugin's entry
+  ansible.builtin.set_fact:
+    opn_ga_installed: "{{ opn_ga_rows | length > 0 }}"
+    opn_ga_version: "{{ opn_ga_rows[0].version | default('') if opn_ga_rows | length > 0 else '' }}"
+  vars:
+    opn_ga_rows: >-
+      {{ (opn_json.plugin | default([], true) + opn_json.package | default([], true))
+      | selectattr('name', 'defined') | selectattr('name', 'equalto', opnsense_agent_plugin)
+      | selectattr('installed', 'defined') | selectattr('installed', 'in', ['1', 1, true]) | list }}

@@ -1,0 +1,90 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall's NIC on the segment's bridge: found by its bridge (a spare's,
+# link down: brought up again), else added at the next free netN with a
+# router vendor's MAC. A new NIC is seen by the firewall after a restart (the
+# module asks for one if it needs it).
+# In:  sg_bridge, sg_fw_cfg, sg_fw_nics, sg_segments, sg_spares.
+# Out: sg_nic (its number), sg_mac.
+
+- name: Find the firewall's NIC on the bridge
+  ansible.builtin.set_fact:
+    sg_netn: "{{ sg_fw_nics[sg_bridge] | default('') }}"
+
+- name: Bring a spare's NIC up again
+  when: sg_netn != '' and sg_fw_cfg[sg_netn] is search('(^|,)link_down=1')
+  block:
+    - name: "Link up on {{ sg_netn }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+        pve_form: "{{ {sg_netn: sg_fw_cfg[sg_netn] | regex_replace(',?link_down=1', '')} }}"
+
+    - name: "Took the spare"
+      ansible.builtin.debug:
+        msg: "Took the spare {{ sg_bridge }} and the firewall's {{ sg_netn }} on it (link up again)."
+      changed_when: true
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# sg_netn is set inside, which would skip the rest of the block.
+- name: Is there a NIC to add?
+  ansible.builtin.set_fact:
+    sg_add_nic: "{{ sg_netn == '' }}"
+
+- name: Add the NIC
+  when: sg_add_nic | bool
+  block:
+    - name: The OUI in use (from the segments' NICs), else a new one
+      ansible.builtin.set_fact:
+        sg_oui: >-
+          {{ (sg_segments.values() | list + sg_spares) | map('extract', sg_fw_nics) | select('defined')
+          | map('extract', sg_fw_cfg) | map('regex_findall', '^[a-z0-9]+=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){2})')
+          | map('join') | reject('equalto', '') | map('upper') | first | default(segment_router_ouis | random) }}
+
+    - name: Pick its place and MAC
+      ansible.builtin.set_fact:
+        sg_netn: >-
+          {{ range(0, segment_nic_limit) | map('string') | map('regex_replace', '^', 'net')
+          | reject('in', sg_fw_cfg.keys() | list) | first | default('') }}
+        sg_mac: >-
+          {{ '%s:%02X:%02X:%02X' | format(sg_oui, 256 | random, 256 | random, 256 | random) }}
+
+    - name: Stop if the firewall has no room for another NIC
+      ansible.builtin.fail:
+        msg: >-
+          The firewall VM {{ fw_vmid }} has all {{ segment_nic_limit }} NICs in use, so there is no room
+          for another segment. Delete a honeypot first: its NIC is kept and reused.
+      when: sg_netn == ''
+
+    - name: Stop if the NICs before it aren't all there
+      ansible.builtin.fail:
+        msg: >-
+          The firewall VM {{ fw_vmid }} has a gap in its NICs before {{ sg_netn }}, so the firewall
+          would number the new one differently. Fix its NICs in Proxmox first.
+      when: >-
+        sg_fw_cfg.keys() | select('match', '^net[0-9]+$') | list | length
+        != sg_netn | regex_replace('^net', '') | int
+
+    - name: "Add the NIC ({{ sg_netn }}, {{ sg_bridge }})"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        sg_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+        pve_form: "{{ {sg_netn: 'virtio=' ~ sg_mac ~ ',bridge=' ~ sg_bridge} }}"
+
+    - name: "Added the firewall's NIC"
+      ansible.builtin.debug:
+        msg: "Added the firewall's NIC on {{ sg_bridge }}: {{ sg_netn }}, MAC {{ sg_mac }}."
+      changed_when: true
+
+- name: Keep the NIC's number and MAC
+  ansible.builtin.set_fact:
+    sg_nic: "{{ sg_netn | regex_replace('^net', '') | int }}"
+    sg_mac: >-
+      {{ sg_mac | default(sg_fw_cfg[sg_netn] | default('') | regex_findall('^[a-z0-9]+=([0-9A-Fa-f:]{17})')
+      | first | default('')) }}

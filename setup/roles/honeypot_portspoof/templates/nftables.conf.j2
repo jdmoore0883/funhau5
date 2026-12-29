@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+{# SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+    Every TCP port goes to the service's one port, except the SSH port for
+    the main server's address only (the log stream). -#}
+
+flush ruleset
+
+table ip nat {
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "eth0" ip saddr {{ funhau5_input.stream.from }} tcp dport {{ funhau5_input.stream.port }} accept
+		iifname "eth0" tcp dport 1-65535 redirect to :{{ ps_port }}
+	}
+}
+
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+		iifname "eth0" ip saddr {{ funhau5_input.stream.from }} tcp dport {{ funhau5_input.stream.port }} accept
+		tcp dport {{ ps_port }} ct status dnat accept
+		icmp type echo-request limit rate 10/second accept
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+}

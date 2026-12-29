@@ -1,0 +1,38 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The top of a device's page: what needs attention, its state and actions, the
+    tabs, and the tab's tiles. Polls itself every 10 seconds. #}
+<div class="device-head" hx-get="{{ url_for(dev.part, tab=tab.key, **dev.args) }}" hx-trigger="every 10s" hx-swap="outerHTML">
+  {% include "parts/attention.html" %}
+  <div class="panel device-state">
+    <div>
+      <span class="pill pill-{{ row.state | replace(' ', '-') }}">{{ row.state }}</span>
+      {%- if row.firewall or row.gatekeeper %} {% include "parts/checked.html" %}{% endif %}
+      {%- if row.job %} <a class="sub" href="{{ url_for('main.job_detail', job_id=row.job.id) }}">{{ row.job.kind | replace('honeypot_', '') }} {{ 'running' if row.job.state == 'running' else 'waiting' }}</a>{% endif %}
+      {%- if row.note and not row.attention %}<div class="sub check-failed">{{ row.note }}</div>{% endif %}
+    </div>
+    {%- if dev.actions %}
+    {% include dev.actions %}
+    {%- endif %}
+  </div>
+  {%- set tabs = dev.tabs %}
+  {%- if tabs | length > 1 %}
+  <nav class="tabs" aria-label="{{ row.name }}">
+    {%- for t in tabs %}
+    <a id="tab-{{ t.key }}" href="{{ url_for(dev.page, tab=t.key, **dev.args) }}"{% if t.key == tab.key %} aria-current="page"{% endif %}>{{ t.title }}</a>
+    {%- endfor %}
+  </nav>
+  {%- endif %}
+  {%- if tab.key == 'details' and dev.facts %}
+  {#- A fact's value may be a list: one item per line. #}
+  <div class="host-strip panel" aria-label="Details">
+    {%- for label, value, note in dev.facts %}
+    <div class="tile"><div class="tile-label">{{ label }}</div><div class="tile-value">{% if value is sequence and value is not string %}<ul class="lines">{% for v in value %}<li>{{ v }}</li>{% endfor %}</ul>{% else %}{{ value or '–' }}{% endif %}</div>{% if note %}<div class="sub">{{ note }}</div>{% endif %}</div>
+    {%- endfor %}
+  </div>
+  {%- elif tab.key == 'stats' %}
+  {% include "parts/tiles_stats.html" %}
+  {%- elif tab.key == 'logs' %}
+  {% include "parts/tiles_logs.html" %}
+  {%- endif %}
+</div>

@@ -1,0 +1,12 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Run one of the firewall section's task files (Proxmox calls, module calls),
+# so honeypots talk to Proxmox and the modules the same way.
+# In: hp_fw_task (the file's name), and that file's own inputs.
+
+- name: "Firewall section's {{ hp_fw_task }}"
+  ansible.builtin.include_role:
+    name: firewall
+    tasks_from: "{{ hp_fw_task }}"

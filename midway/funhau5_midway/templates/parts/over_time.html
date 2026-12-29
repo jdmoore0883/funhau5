@@ -1,0 +1,29 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The range picker and the charts (charts.js draws them).
+    where: {"page", "chart" endpoints, "args"}; charts: [(name, title)];
+    note: the line under them; legends, if given: {chart name: [{"name",
+    "color"}]}, for charts with a colour per blocklist. #}
+{%- from "parts/flags.html" import flags %}
+{%- set r = filters.range %}
+<section class="section">
+  <div class="section-head">
+    <h2 class="subheading">Over time</h2>
+    <nav class="range-picker" aria-label="Range">
+      {%- for key, spec in ranges.items() %}
+      <a href="{{ url_for(where.page, range=key, **where.args) }}"{% if key == r %} aria-current="page"{% endif %}>{{ spec[2] }}</a>
+      {%- endfor %}
+    </nav>
+  </div>
+  <div class="charts">
+    {%- for chart, title in charts %}
+    <figure class="panel chart-box">
+      <figcaption class="tile-label">{{ title }}</figcaption>
+      {%- if legends and legends[chart] %}{{ flags(legends[chart]) }}{% endif %}
+      <div class="chart" data-src="{{ url_for(where.chart, chart=chart, range=r, **where.args) }}"></div>
+      <div class="chart-legend sub"></div>
+    </figure>
+    {%- endfor %}
+  </div>
+  <p class="sub">{{ note }}</p>
+</section>

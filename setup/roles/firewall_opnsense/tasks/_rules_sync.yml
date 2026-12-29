@@ -1,0 +1,86 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): make one group of this module's firewall rules
+# (filter rules, or source NAT rules) match what is wanted, in order. Each rule's description is
+# "Funhau5 <group> <nn> [<hash>]: <name>", the hash covering the whole group:
+# if the firewall already has exactly these descriptions, nothing changes;
+# otherwise the group is replaced as a whole (not applied here).
+# In:  opn_sync_group, opn_sync_base (first sequence number), opn_sync_rules
+#      (OPNsense rule fields plus name), opn_sync_api (filter, the default,
+#      source_nat or d_nat), opn_sync_descr (the API's description field,
+#      default description), opn_sync_seq (its sequence field, default
+#      sequence; '' if it has none: the rules then keep the order they are
+#      added in).
+# Out: opn_pol_changed (set to true on a change), opn_pol_detail (appended).
+
+- name: "Describe the wanted rules ({{ opn_sync_group }})"
+  ansible.builtin.set_fact:
+    opn_sync_want_out: "{{ opn_sync_want_text }}"
+  vars:
+    opn_sync_hash: "{{ (opn_sync_rules | to_json | hash('sha1'))[:8] }}"
+    opn_sync_want_text: |-
+      {%- set ns = namespace(out=[]) -%}
+      {%- for r in opn_sync_rules -%}
+      {%- set ns.out = ns.out + [r | dict2items | rejectattr('key', 'equalto', 'name') | items2dict
+        | combine({opn_sync_descr | default('description'): 'Funhau5 ' ~ opn_sync_group ~ ' '
+        ~ '%02d' | format(loop.index) ~ ' [' ~ opn_sync_hash ~ ']: ' ~ r.name})
+        | combine({opn_sync_seq | default('sequence'): (opn_sync_base | int + loop.index) | string}
+        if opn_sync_seq | default('sequence') != '' else {})] -%}
+      {%- endfor -%}
+      JSON:{{ ns.out | to_json }}
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    opn_sync_want: "{{ opn_sync_want_out[5:] | from_json }}"
+
+- name: "Find this group's rules on the firewall ({{ opn_sync_group }})"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "firewall/{{ opn_sync_api | default('filter') }}/search_rule"
+    opn_method: POST
+    opn_body:
+      current: 1
+      rowCount: -1
+      searchPhrase: "Funhau5 {{ opn_sync_group }} "
+
+- name: Stop if OPNsense didn't list them
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its rules (answer {{ opn_status }})."
+  when: opn_status | int != 200
+
+- name: Keep the rules found
+  ansible.builtin.set_fact:
+    opn_sync_have: >-
+      {{ opn_json.rows | default([]) | selectattr(opn_sync_descr | default('description'), 'defined')
+      | selectattr(opn_sync_descr | default('description'), 'match', '^Funhau5 ' ~ opn_sync_group ~ ' [0-9]{2} \[') | list }}
+
+- name: "Replace the group ({{ opn_sync_group }})"
+  when: >-
+    opn_sync_have | map(attribute=opn_sync_descr | default('description')) | sort | list
+    != opn_sync_want | map(attribute=opn_sync_descr | default('description')) | sort | list
+  block:
+    - name: Remove the old rules
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "firewall/{{ opn_sync_api | default('filter') }}/del_rule/{{ opn_sync_old.uuid }}"
+        opn_method: POST
+        opn_body: {}
+      loop: "{{ opn_sync_have }}"
+      loop_control:
+        loop_var: opn_sync_old
+        label: "{{ opn_sync_old[opn_sync_descr | default('description')] }}"
+
+    - name: Add the new rules
+      ansible.builtin.include_tasks: _rule_add.yml
+      loop: "{{ opn_sync_want }}"
+      loop_control:
+        loop_var: opn_sync_new
+        label: "{{ opn_sync_new[opn_sync_descr | default('description')] }}"
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_pol_changed: true
+        opn_pol_detail: "{{ opn_pol_detail + [opn_sync_group ~ ': ' ~ opn_sync_want | length
+          ~ {'source_nat': ' source NAT', 'd_nat': ' forward'}[opn_sync_api | default('filter')] | default('') ~ ' rules'] }}"

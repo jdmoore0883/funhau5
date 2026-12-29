@@ -1,0 +1,140 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# New secrets for a new firewall or gatekeeper, made by the core
+# (module-contract.md): the API key and secret for stagemanager, its root
+# password, and the certificate for its web UI and API (EC P-256). The key
+# file and the certificate go to its key folder (readable by stagemanager);
+# the root password to the secrets folder (not readable by stagemanager); the
+# certificate's private key only to the module's build, for its first-boot
+# files. The module gets password hashes, never the root password.
+# In:  keys_name (its name), keys_host (the address its API is reached at),
+#      keys_api_file, keys_cert_file, keys_root_file.
+# Out: fw_api_key, fw_api_secret_hash, fw_root_hash, fw_cert_dir (the
+#      certificate and its private key, for the build), keys_fingerprint;
+#      the files made are added to fw_created_key_files (for the cleanup).
+
+- name: Make the API key, its secret and the root password
+  ansible.builtin.command:
+    argv: [openssl, rand, -base64, "{{ item }}"]
+  loop: [60, 60, 18]
+  register: fw_rand
+  changed_when: false
+  no_log: true
+
+- name: Hash the root password and the API secret (SHA-512 crypt)
+  ansible.builtin.command:
+    argv: [openssl, passwd, -6, -stdin]
+    stdin: "{{ item }}"
+  loop:
+    - "{{ fw_rand.results[2].stdout | trim }}"
+    - "{{ fw_rand.results[1].stdout | replace('\n', '') }}"
+  register: fw_hashes
+  changed_when: false
+  no_log: true
+
+- name: Keep the new secrets
+  ansible.builtin.set_fact:
+    fw_api_key: "{{ fw_rand.results[0].stdout | replace('\n', '') }}"
+    fw_api_secret: "{{ fw_rand.results[1].stdout | replace('\n', '') }}"
+    fw_root_password: "{{ fw_rand.results[2].stdout | trim }}"
+    fw_root_hash: "{{ fw_hashes.results[0].stdout | trim }}"
+    fw_api_secret_hash: "{{ fw_hashes.results[1].stdout | trim }}"
+    fw_cert_dir: "{{ fw_tmp }}/cert"
+  no_log: true
+
+- name: Add a folder for the certificate
+  ansible.builtin.file:
+    path: "{{ fw_cert_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the certificate's settings
+  ansible.builtin.copy:
+    dest: "{{ fw_cert_dir }}/openssl.cnf"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      [req]
+      distinguished_name = dn
+      prompt = no
+      x509_extensions = ext
+      [dn]
+      CN = {{ keys_name }}
+      [ext]
+      basicConstraints = critical,CA:FALSE
+      keyUsage = critical,digitalSignature
+      extendedKeyUsage = serverAuth
+      subjectKeyIdentifier = hash
+      subjectAltName = IP:{{ keys_host }},DNS:{{ keys_name }}
+
+- name: Make the certificate (EC P-256, 10 years)
+  ansible.builtin.command:
+    argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:P-256", -nodes, -days, "3650",
+           -config, "{{ fw_cert_dir }}/openssl.cnf",
+           -keyout, "{{ fw_cert_dir }}/web.key", -out, "{{ fw_cert_dir }}/web.crt"]
+  changed_when: true
+
+- name: Read the certificate's fingerprint
+  ansible.builtin.command:
+    argv: [openssl, x509, -in, "{{ fw_cert_dir }}/web.crt", -noout, -fingerprint, -sha256]
+  register: fw_cert_fp
+  changed_when: false
+
+- name: Pin the certificate's key
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      openssl x509 -in "$CRT" -noout -pubkey | openssl pkey -pubin -outform der |
+        openssl dgst -sha256 -binary | base64
+    executable: /bin/bash
+  environment:
+    CRT: "{{ fw_cert_dir }}/web.crt"
+  register: fw_cert_pin
+  changed_when: false
+
+- name: Write the firewall's API key file
+  ansible.builtin.copy:
+    dest: "{{ keys_api_file }}"
+    owner: root
+    group: "{{ firewall_module_user }}"
+    mode: "0640"
+    content: |
+      FIREWALL_HOST={{ keys_host }}
+      FIREWALL_PORT=443
+      FIREWALL_USER={{ firewall_module_user }}
+      FIREWALL_FINGERPRINT={{ fw_cert_fp.stdout | regex_replace('^.*=', '') }}
+      FIREWALL_PIN={{ fw_cert_pin.stdout | trim }}
+      FIREWALL_KEY={{ fw_api_key }}
+      FIREWALL_SECRET={{ fw_api_secret }}
+  no_log: true
+
+- name: Keep the certificate with the key file
+  ansible.builtin.copy:
+    src: "{{ fw_cert_dir }}/web.crt"
+    dest: "{{ keys_cert_file }}"
+    remote_src: true
+    owner: root
+    group: "{{ firewall_module_user }}"
+    mode: "0644"
+
+- name: Write the firewall's root password
+  ansible.builtin.copy:
+    dest: "{{ keys_root_file }}"
+    owner: root
+    group: "{{ firewall_secrets_group }}"
+    mode: "0640"
+    content: |
+      FIREWALL_ROOT_PASSWORD={{ fw_root_password }}
+  no_log: true
+
+- name: Remember that this run made them
+  ansible.builtin.set_fact:
+    fw_created_key_files: "{{ fw_created_key_files | default([]) + [keys_api_file, keys_cert_file, keys_root_file] }}"
+    fw_root_password: ""
+    fw_api_secret: ""
+    keys_fingerprint: "{{ fw_cert_fp.stdout | regex_replace('^.*=', '') }}"

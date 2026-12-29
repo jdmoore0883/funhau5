@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the Midway, the web UI (Gunicorn as {{ midway_web_user }}, behind nginx).
+[Unit]
+Description=Funhau5 Midway (web UI)
+After=network.target funhau5-run.socket
+Wants=funhau5-run.socket
+
+[Service]
+User={{ midway_web_user }}
+# Its own group first (the socket's group, which nginx is in), then the
+# shared group for the database.
+Group={{ midway_web_user }}
+SupplementaryGroups={{ midway_group }}
+EnvironmentFile=-{{ midway_env_file }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/gunicorn --bind unix:{{ midway_socket }} --umask 0117 \
+  --workers {{ midway_gunicorn_workers }} --worker-class gthread --threads {{ midway_gunicorn_threads }} \
+  --worker-tmp-dir /dev/shm --chdir {{ midway_app_dir }} funhau5_midway.wsgi:app
+StandardOutput=append:{{ midway_log_dir }}/midway.log
+StandardError=append:{{ midway_log_dir }}/midway.log
+Restart=on-failure
+RestartSec=5
+UMask=0007
+# Hardening. Root's work goes through the runner's socket (its own unit), so
+# nothing here needs more privileges.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths={{ midway_data_dir }} {{ midway_uploads_dir }} {{ midway_host_dir }} {{ midway_socket_dir }} {{ midway_log_dir }}
+
+[Install]
+WantedBy=multi-user.target

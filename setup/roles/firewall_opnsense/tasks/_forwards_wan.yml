@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by _forwards.yml for one WAN): its port
+# forwards and the filter rules letting them in, as two groups named
+# "Funhau5 FWD_<WAN>", the catch-all last. Each forward gets two filter
+# rules: one for the WAN's own subnet without reply-to (a scanner next to the
+# WAN is answered directly), then one for everyone else.
+# In: opn_fwd_wan, opn_fwd_idents, opn_dnat, funhau5_input.forwards.
+
+- name: "The forwards on {{ opn_fwd_wan | upper }}"
+  ansible.builtin.set_fact:
+    opn_fwd_out: "{{ opn_fwd_text }}"
+  vars:
+    opn_fwd_list: >-
+      {{ funhau5_input.forwards | default([]) | selectattr('from', 'equalto', opn_fwd_wan)
+      | rejectattr('catch_all', 'defined') | list
+      + funhau5_input.forwards | default([]) | selectattr('from', 'equalto', opn_fwd_wan)
+      | selectattr('catch_all', 'defined') | rejectattr('catch_all') | list
+      + funhau5_input.forwards | default([]) | selectattr('from', 'equalto', opn_fwd_wan)
+      | selectattr('catch_all', 'defined') | selectattr('catch_all') | list }}
+    opn_fwd_text: |-
+      {%- set ident = opn_fwd_idents[opn_fwd_wan] -%}
+      {%- set ns = namespace(nat=[], pass=[]) -%}
+      {%- for f in opn_fwd_list -%}
+      {%- set all = f.catch_all | default(false) | bool -%}
+      {%- set port = '' if all else f.port | string -%}
+      {%- set tport = '' if all else (f.to_port | default(f.port)) | string -%}
+      {%- set nat = {opn_dnat.iface: ident, opn_dnat.ipproto: 'inet', opn_dnat.proto: opn_dnat.protos[f.protocol | lower] | default(f.protocol | upper),
+        opn_dnat.src: 'any', opn_dnat.dst: ident ~ 'ip', opn_dnat.dstport: port,
+        opn_dnat.target: f.to | string, opn_dnat.tport: tport, 'name': f.name} -%}
+      {%- if opn_dnat.enabled == 'enabled' -%}{%- set nat = nat | combine({'enabled': '1'}) -%}
+      {%- elif opn_dnat.enabled == 'disabled' -%}{%- set nat = nat | combine({'disabled': '0'}) -%}{%- endif -%}
+      {%- if opn_dnat.log != '' -%}{%- set nat = nat | combine({opn_dnat.log: '1'}) -%}{%- endif -%}
+      {%- set ns.nat = ns.nat + [nat] -%}
+      {%- set rule = {
+        'enabled': '1', 'action': 'pass', 'quick': '1', 'interface': ident, 'direction': 'in',
+        'ipprotocol': 'inet', 'protocol': f.protocol | upper,
+        'source_net': 'any', 'source_not': '0', 'source_port': '',
+        'destination_net': f.to | string, 'destination_not': '0', 'destination_port': tport,
+        'gateway': '', 'tag': '', 'tagged': '', 'log': '1', 'name': f.name} -%}
+      {#- First the same rule for the WAN's own subnet, without reply-to: those
+          replies go straight back, not to the WAN's gateway (which drops them). -#}
+      {%- set ns.pass = ns.pass + [rule | combine({'source_net': ident, 'disablereplyto': '1',
+        'name': f.name ~ ' (own subnet)'}), rule | combine({'disablereplyto': '0'})] -%}
+      {%- endfor -%}
+      JSON:{{ {'nat': ns.nat, 'pass': ns.pass} | to_json }}
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    opn_fwd_rules: "{{ opn_fwd_out[5:] | from_json }}"
+
+- name: "Sync the port forwards on {{ opn_fwd_wan | upper }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_api: d_nat
+    opn_sync_descr: "{{ opn_dnat.descr }}"
+    opn_sync_seq: "{{ opn_dnat.seq }}"
+    opn_sync_group: "FWD_{{ opn_fwd_wan | upper }}"
+    opn_sync_base: "{{ 1000 + (funhau5_input.segments | selectattr('name', 'equalto', opn_fwd_wan) | map(attribute='nic') | first | int) * 100 }}"
+    opn_sync_rules: "{{ opn_fwd_rules.nat }}"
+
+- name: "Sync the filter rules for the forwards on {{ opn_fwd_wan | upper }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_group: "FWD_{{ opn_fwd_wan | upper }}"
+    opn_sync_base: "{{ 1000 + (funhau5_input.segments | selectattr('name', 'equalto', opn_fwd_wan) | map(attribute='nic') | first | int) * 100 }}"
+    opn_sync_rules: "{{ opn_fwd_rules.pass }}"

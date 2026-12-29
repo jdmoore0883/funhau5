@@ -1,0 +1,47 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The pager, for any paged list (paging.py).
+
+    pager(p, endpoint, args, target=None, part=None)
+      p         the Page
+      endpoint  the full page's endpoint (plain links, and the address bar)
+      args      the arguments to keep, e.g. the filters (None values dropped)
+      target    a CSS selector: with it, the links swap only that element,
+                fetched from part (an endpoint giving just that element) #}
+{%- macro pager(p, endpoint, args, target=None, part=None) %}
+{%- set keep = {} %}
+{%- for k, v in args.items() if v is not none and v != '' %}{% set _ = keep.update({k: v}) %}{% endfor %}
+{%- macro link(number, size, label, current=false, rel=none, title=none) -%}
+<a class="pager-link" href="{{ url_for(endpoint, page=number, size=size, **keep) }}"
+  {%- if target %} hx-get="{{ url_for(part, page=number, size=size, **keep) }}" hx-target="{{ target }}" hx-swap="outerHTML" hx-push-url="{{ url_for(endpoint, page=number, size=size, **keep) }}"{% endif %}
+  {%- if current %} aria-current="page"{% endif %}{% if rel %} rel="{{ rel }}"{% endif %}{% if title %} title="{{ title }}"{% endif %}>{{ label }}</a>
+{%- endmacro %}
+<nav class="pager" aria-label="Pages">
+  <span class="pager-count sub">{% if p.total %}{{ '{:,}'.format(p.first_row) }}–{{ '{:,}'.format(p.last_row) }} of {{ '{:,}'.format(p.total) }}{% else %}None{% endif %}</span>
+  {%- if p.pages > 1 %}
+  <span class="pager-pages">
+    {%- if p.has_previous %}
+    {{ link(1, p.size, '«', title='First page') }}
+    {{ link(p.number - 1, p.size, '‹', rel='prev', title='Previous page') }}
+    {%- else %}
+    <span class="pager-link pager-off" aria-hidden="true">«</span><span class="pager-link pager-off" aria-hidden="true">‹</span>
+    {%- endif %}
+    {%- for n in p.window() %}
+    {%- if n is none %}<span class="pager-gap" aria-hidden="true">…</span>
+    {%- else %}{{ link(n, p.size, '{:,}'.format(n), current=(n == p.number)) }}{% endif %}
+    {%- endfor %}
+    {%- if p.has_next %}
+    {{ link(p.number + 1, p.size, '›', rel='next', title='Next page') }}
+    {{ link(p.pages, p.size, '»', title='Last page') }}
+    {%- else %}
+    <span class="pager-link pager-off" aria-hidden="true">›</span><span class="pager-link pager-off" aria-hidden="true">»</span>
+    {%- endif %}
+  </span>
+  {%- endif %}
+  {%- if p.total > p.sizes[0] %}
+  <span class="pager-sizes sub">Per page:
+    {%- for s in p.sizes %} {{ link(1, s, s, current=(s == p.size)) }}{% endfor %}
+  </span>
+  {%- endif %}
+</nav>
+{%- endmacro %}

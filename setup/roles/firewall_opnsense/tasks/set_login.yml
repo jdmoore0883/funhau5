@@ -1,0 +1,79 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_login (T-034): the operator's login on OPNsense takes the
+# main server's password, as its hash. OPNsense's API hashes whatever
+# password it is given, so the hash can't go through it: this asks the core
+# (request guest_exec) to run a short PHP script inside the firewall, which
+# stores the hash with OPNsense's own Config class (its web UI's login takes
+# a $5$ or $6$ hash as it is). The script answers changed and detail.
+# In:  login (name, hash: a $5$ or $6$ crypt hash). Talks to nothing itself.
+# Results: changed (false until the core has run the script), detail,
+# requests: one guest_exec. Running it again changes nothing.
+
+- name: Check the login
+  ansible.builtin.assert:
+    that:
+      - funhau5_input is mapping
+      - funhau5_input.login is mapping
+      - funhau5_input.login.name | default('') is string
+      - funhau5_input.login.name is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - funhau5_input.login.hash | default('') is string
+      - funhau5_input.login.hash is match('^[$][56][$][./0-9A-Za-z$]{8,120}$')
+    fail_msg: set_login needs login.name (a user name) and login.hash (a $5$ or $6$ crypt hash).
+    quiet: true
+  no_log: true
+
+- name: Keep the output folder
+  ansible.builtin.set_fact:
+    opn_out: "{{ funhau5_handover }}/out"
+
+- name: Write the script the firewall runs
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/set_login.php"
+    mode: "0600"
+    content: |
+      <?php
+      // Funhau5 set_login: one login's password, as a hash, in OPNsense's
+      // config. Answers one JSON object: changed, detail.
+      require_once('config.inc');
+      use OPNsense\Core\Config;
+      $name = '{{ funhau5_input.login.name }}';
+      $hash = '{{ funhau5_input.login.hash }}';
+      $cfg = Config::getInstance();
+      $found = null;
+      foreach ($cfg->object()->system->user as $user) {
+          if ((string)$user->name === $name) {
+              $found = $user;
+              break;
+          }
+      }
+      if ($found === null) {
+          fwrite(STDERR, "OPNsense has no login named $name\n");
+          exit(2);
+      }
+      if ((string)$found->password === $hash) {
+          echo json_encode(['changed' => false, 'detail' => "$name's password: unchanged"]), "\n";
+          exit(0);
+      }
+      $found->password = $hash;
+      $found->pwd_changed_at = sprintf('%.4f', microtime(true));
+      $cfg->save();
+      echo json_encode(['changed' => true, 'detail' => "$name's password: set"]), "\n";
+  no_log: true
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: false
+      detail: "{{ funhau5_input.login.name }}'s password: asked the core to set it"
+      requests:
+        - guest_exec:
+            command: /usr/local/bin/php
+            stdin: set_login.php
+            timeout: 60

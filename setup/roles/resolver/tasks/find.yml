@@ -1,0 +1,41 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The resolver container, if there is one: found by name among the guests
+# the token sees (the funhau5 pool's), and checked for the funhau5 tag.
+# Out: rs_vmid ('' if none), rs_status.
+
+- name: List the guests
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: GET
+    pve_path: /cluster/resources?type=vm
+
+- name: Find the resolver by name
+  ansible.builtin.set_fact:
+    rs_found: "{{ pve_data | selectattr('type', 'equalto', 'lxc') | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', resolver_name) | list }}"
+
+- name: Stop if there is more than one
+  ansible.builtin.fail:
+    msg: >-
+      More than one container named {{ resolver_name }} in the '{{ resolver_pool }}' pool
+      ({{ rs_found | map(attribute='vmid') | join(', ') }}). Remove the extra ones, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when: rs_found | length > 1
+
+- name: Stop if it wasn't made by Stage 2
+  ansible.builtin.fail:
+    msg: >-
+      Container {{ rs_found[0].vmid }} is named {{ resolver_name }} but lacks the funhau5 tag, so Stage 2
+      didn't make it. Rename or remove it, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when:
+    - rs_found | length == 1
+    - "'funhau5' not in (rs_found[0].tags | default('')).split(';')"
+
+- name: Keep what was found
+  ansible.builtin.set_fact:
+    rs_vmid: "{{ (rs_found[0].vmid | string) if rs_found | length == 1 else '' }}"
+    rs_status: "{{ rs_found[0].status | default('unknown') if rs_found | length == 1 else '' }}"
+    rs_created: false

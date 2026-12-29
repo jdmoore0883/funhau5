@@ -1,0 +1,56 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Segment DNS on the firewall, through the firewall module's add_segment: its
+# interface (198.19.255.253/30) and its rules, in the neutral description's
+# words (neutral-description.md), first match wins. Until the resolver is
+# finished (the build: rs_in_build, from container.yml), it may also ask the
+# firewall itself for DNS; finish.yml
+# takes that away with apply_policy once the resolver answers on its own.
+# Nothing else from the resolver reaches the firewall, zone 1, other
+# segments or any bogon; everything else leaves through WAN 2 only.
+
+- name: The segment, the lists and the rules
+  ansible.builtin.set_fact:
+    rs_segment:
+      name: "{{ resolver_segment }}"
+      role: resolver
+      nic: "{{ rs_fw_nic | int }}"
+      mac: "{{ rs_fw_mac }}"
+      address: "{{ resolver_fw }}"
+      prefix: "{{ resolver_prefix }}"
+    rs_lists:
+      bogons: "{{ firewall_bogons }}"
+      firewall_wans: >-
+        {{ fw_check_input.segments | selectattr('role', 'in', ['uplink', 'honeypot_uplink']) | map(attribute='name') | list }}
+    rs_rules_build:
+      - {name: Build DNS from the firewall, action: allow, from: "{{ resolver_address }}", to: "{{ resolver_fw }}", protocol: any, port: 53}
+    rs_rules:
+      - {name: No spoofed sources, action: block, from: "!{{ resolver_address }}", to: any}
+      - {name: No hairpin, action: block, from: "{{ resolver_address }}", to: "list:firewall_wans"}
+      - {name: No bogons, action: block, from: "{{ resolver_address }}", to: "list:bogons"}
+      - {name: Out through WAN 2 only, action: allow, from: "{{ resolver_address }}", to: any, via: wan2}
+      - {name: Default deny, action: block, from: any, to: any}
+
+- name: The input for the firewall module
+  ansible.builtin.set_fact:
+    rs_input: >-
+      {{ fw_check_input | combine({
+      'segments': fw_check_input.segments | rejectattr('name', 'equalto', resolver_segment) | list
+        + [{'name': resolver_segment, 'role': 'resolver', 'nic': rs_fw_nic | int}],
+      'lists': rs_lists}) }}
+
+- name: Ask the module to set up segment DNS
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: module_call_requests.yml
+    mc_entry: add_segment
+    mc_input: >-
+      {{ rs_input | combine({'segment': rs_segment,
+      'rules': {resolver_segment: (rs_rules_build if rs_in_build | bool else []) + rs_rules}}) }}
+
+- name: "Segment DNS"
+  ansible.builtin.debug:
+    msg: "Segment DNS: {{ fw_results.detail | default('set up') }}{{ ' (build: the firewall answers its DNS for now)' if rs_in_build | bool else '' }}"
+  changed_when: fw_results.changed | default(false) | bool

@@ -1,0 +1,23 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{% block title %}Honeypots{% endblock %}
+{% block top %}
+{% include "parts/addresses.html" %}
+{%- endblock %}
+{% block content %}
+<section class="section">
+  <div class="section-head">
+    <h1 class="heading">The Midway</h1>
+    <span class="muted">Every honeypot available to install, installed or not.</span>
+    <nav class="range-picker" aria-label="Activity over the past">
+      <span class="muted">Activity, past</span>
+      {%- for key, spec in windows.items() %}
+      <a href="{{ url_for('main.index', activity=key) }}"{% if key == window %} aria-current="page"{% endif %}>{{ spec[1] }}</a>
+      {%- endfor %}
+    </nav>
+  </div>
+  {% include "parts/overview.html" %}
+</section>
+{% include "parts/upload.html" %}
+{% endblock %}

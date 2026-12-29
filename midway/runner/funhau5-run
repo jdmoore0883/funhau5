@@ -1,0 +1,3885 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""funhau5-run: the Midway's root runner.
+
+The only way the Midway gets anything done as root. It runs as its own
+systemd unit, outside the Midway's sandbox: funhau5-run.socket listens on
+/run/funhau5-run.sock (root:midway, 0660) and starts one funhau5-run@
+instance per connection, with the connection as stdin and stdout. No sudo.
+The caller is known from the socket itself (SO_PEERCRED): the job worker
+(roustabout) may run any action, the Midway (barker) only check_login,
+password_change and login_status (a password never goes into a job).
+Python standard library only.
+
+Input: one line, a JSON object {"action": NAME, "input": {...}}. Output: JSON
+lines, "progress" and "log" events while it runs, "error" events with a
+failure's details (its last lines, secrets masked) and one "result" at the
+end. The unit starts it as "funhau5-run --socket"; without --socket it is
+root running it by hand, the request on stdin.
+
+Every action has a fixed input schema: unknown actions and unknown, missing
+or malformed fields are refused, and input never reaches a shell. Each call
+is logged to /var/log/funhau5/runner.log, without secrets.
+
+Actions:
+  check_login      {"user": NAME, "password": TEXT}  PAM service funhau5-midway
+  test             {"steps": 1-10, "seconds": 0-10}  a few timed steps
+  firewall_status  {}  the firewall module's status entry point, through
+                   funhau5-module-run, with the input Stage 2 keeps in
+                   /etc/funhau5/firewall/core.json; the result carries
+                   "data": version, addresses, uplinks (each WAN's mode,
+                   prefix and gateway), reboot_pending
+  gatekeeper_status {}  the same for the gatekeeper (the management router,
+                   the file's "gatekeeper" key); "data" adds dns: servers
+                   (set) and uplink_servers (from WAN 1's DHCP)
+  gatekeeper_dns   {"servers": "9.9.9.9,149.112.112.112"}  the management
+                   DNS (T-073): the gatekeeper forwards to up to 3 servers,
+                   or "" for the ones WAN 1 gets by DHCP, through its
+                   module's set_dns; kept in /etc/funhau5/gatekeeper/dns.json
+                   for Stage 2; "data": servers (a list), changed
+  firewall_wan     {"wan": "wan1", "mode": "static",
+                   "address": "192.168.1.50/24", "gateway": "192.168.1.1"}
+                   one WAN set to a static address, or to DHCP (mode "dhcp",
+                   address and gateway ""), through set_uplink: WAN 1 the
+                   gatekeeper's, WAN 2 the firewall's; after WAN 2, the
+                   gatekeeper's hairpin guard (its honeypot_wan list) gets
+                   the new address through its apply_policy, with the rule
+                   core.json's "hairpin" holds; "data": wan, mode, address
+  wan_mac          {"wan": "wan1", "mac": "5A:FE:C0:DE:12:34"}  one WAN's
+                   MAC (T-076), changed in Proxmox, never through the
+                   firewall: the card on the WAN bridge (this VM's first
+                   card's) of the gatekeeper (WAN 1) or the firewall
+                   (WAN 2); the guest is shut down, its card changed, then
+                   started again (a reboot). After WAN 2, the gatekeeper's
+                   hairpin guard follows WAN 2's address, as firewall_wan's
+                   does. Unicast only, never all zeros. The Midway keeps the
+                   old MAC and undoes an unconfirmed WAN 1 change with this
+                   same action. "data": wan, mac, old, changed (false: it
+                   had that MAC already), and for WAN 2 address
+  segment_create   {}  the next honeypot segment (HP01 ... HP99, no guest
+                   yet): the core's playbook /opt/funhau5/core/segment.yml;
+                   "data": segment, bridge, network, gateway, guest, ...
+  segment_remove   {"segment": "HP01"}  one honeypot segment off the
+                   firewall, its bridge and NIC kept as a spare
+  doh_servers      {"addresses": "8.8.8.8,8.8.4.4"}  the known DNS over
+                   HTTPS servers (up to 4000 public IPv4 addresses), blocked
+                   for every honeypot on port 443: the firewall's list
+                   brought up to date (the module's update_lists); "data":
+                   count (with the ones that come with Funhau5), changed
+  honeypot_create  {"module": "honeypot_portspoof", "name": "",
+                   "logs_days": 30, "logs_bytes": 1073741824,
+                   "logs_disk_gb": 0, "cores": 0, "memory": 0,
+                   "disk_gb": 0, "internet": "off", "ports": "23:2323",
+                   "cap": -1, "logs_folder": ""}  a new
+                   honeypot, built and health-checked, left stopped: a
+                   segment, the guest, the module's build (as rigger); the
+                   core's playbook /opt/funhau5/core/honeypot.yml; "name" is
+                   its name in Proxmox ("" for the module's default); the
+                   logs_ fields its retention; logs_disk_gb the log disk's
+                   new size, grown first (0: as it is; the Midway's storage
+                   check, T-075); cores, memory (MB), disk_gb (0: the
+                   module's), internet and ports (a forward's port on the
+                   guest and on WAN 2, 0 for off; "" for the module's) the
+                   operator's settings (T-079); cap the interface cap (-1:
+                   the core's default); logs_folder a kept log folder of the
+                   module to carry on in ("": a new one); ends with its
+                   clean backup (T-059); "data": name, vmid, module,
+                   segment, address, backup, ...
+  honeypot_rebuild {"segment": "HP01", "after": "enable", "module": ...,
+                   and the rest of honeypot_create's}  a fresh guest from the
+                   module as it is now (T-079): the honeypot on that segment
+                   deleted, its logs kept, then created again on the same
+                   segment, carrying on in the same log folder, then enabled
+                   again ("enable") or left stopped ("stop"); "data":
+                   honeypot_create's, and state
+  honeypot_enable  {"segment": "HP01"}  the honeypot on that segment
+                   started, health-checked and exposed (its forwards on
+                   WAN 2, through the firewall module's expose); again on
+                   an enabled one changes nothing
+  honeypot_disable {"segment": "HP01"}  its forwards taken back
+                   (unexpose), then the guest shut down
+  honeypot_reset   {"segment": "HP01", "after": "enable"}  the honeypot on
+                   that segment disabled, restored from its clean backup
+                   (whatever is in the guest is wiped; its logs on the main
+                   server are kept), then enabled again ("enable") or left
+                   stopped ("stop"); "data": name, vmid, backup, state
+  honeypot_internet {"segment": "HP01", "internet": "on"}  that honeypot's
+                   internet access (out through WAN 2, and DNS replies)
+                   allowed (on) or blocked (off); private and internal
+                   ranges stay blocked either way
+  honeypot_cap     {"segment": "HP01", "mbit": 100}  the cap on that
+                   honeypot's network interface, set by Proxmox (Mbit/s,
+                   each direction; 0 for none); applies at once
+  honeypot_delete  {"segment": "HP01", "logs": "delete"}  the honeypot on
+                   that segment deleted (its forwards taken back and its log
+                   streams stopped first), its logs deleted or kept ("keep":
+                   read-only, aged out by their retention), its clean
+                   backup deleted, and the segment removed (kept as a spare)
+  logs_retention   {"folder": "hp04-1765800000", "days": 30,
+                   "bytes": 1073741824}  one log folder's retention, live or
+                   kept: its settings.json (the parser reads it every pass)
+                   and its quota (the size plus room for raw files)
+  logs_delete      {"folder": "hp04-1765800000"}  kept logs deleted (the
+                   folder, and its quota lifted); a live honeypot's logs
+                   are refused (they go with the honeypot's delete);
+                   "data": folder, deleted (false if it was already gone)
+
+  module_add       {"upload": "<32 hex digits>.tgz"}  an uploaded module
+                   package (.tgz, .zip or .7z in /var/lib/funhau5/uploads)
+                   checked and added to the honeypot modules; replaces an
+                   uploaded one of the same name that no honeypot uses,
+                   never a built-in one; the package is deleted either way;
+                   "data": module, title, version, replaced
+  module_remove    {"module": "honeypot_x"}  an uploaded module no honeypot
+                   uses deleted; "data": module, removed (false if it was
+                   already gone)
+  honeypot_purge   {"module": "honeypot_x", "segment": "HP01"}  everything
+                   of one module gone (T-079): its honeypot on that segment
+                   ("" if none) deleted with its logs, every kept log folder
+                   of the module deleted, and an uploaded module's files; a
+                   built-in module stays (the Midway resets its settings);
+                   "data": module, deleted, logs_deleted, removed
+
+  resolver_upstream {"servers": "9.9.9.10,149.112.112.10"}  where the DNS
+                   resolver gets its answers: up to 4 public DNS servers, or
+                   "" to look names up itself; tested first, and put back if
+                   lookups fail; the core's playbook
+                   /opt/funhau5/core/resolver.yml; "data": servers (a list)
+  exports_apply    {"install": "b1g70p", "max_event": 8192, "servers": [
+                   {"id": 1, "name": "SIEM", "type": "syslog", "on": true,
+                   "settings": {"host": "siem.example.net", "port": 6514,
+                   "transport": "tcp", "tls": true, "verify": true,
+                   "ca": "<PEM or empty>"}, "sources": ["hp01", "dns", "fw"]}]}
+                   Bigtop exports (T-066): the parser's settings
+                   (/etc/funhau5/exports.json), each log folder's
+                   export.json, Fluent Bit's config (checked with its dry
+                   run first) and CA files; funhau5-crier started, restarted,
+                   or stopped when no server is on; "data": servers (each
+                   id with its sources found), on
+  exports_test     {"server": 1}  one test event through that server's
+                   path, then up to 10 seconds watching Fluent Bit's
+                   counters; "data": id, sent (true, or false if not yet)
+  login_sync       {}  the operator's password hash passed on to each
+                   firewall (the firewall and the gatekeeper, their modules'
+                   set_login) that hasn't taken it yet or waits (T-034); one
+                   at a time; the core's playbook /opt/funhau5/core/login.yml;
+                   started by funhau5-login-sync (the watcher on /etc/shadow,
+                   the retry timer); "data": refused (why nothing was passed
+                   on, or ""), targets (each device: pending, detail, error)
+  password_change  {"user": NAME, "current": TEXT, "new": TEXT}  the
+                   operator's own password (T-034): the current one checked
+                   through PAM (counted with check_login's), the new one (8
+                   to 64 characters, no space at either end) set with
+                   chpasswd; the watcher passes it on; "data": wrong (the
+                   current one was wrong), hash (its kind)
+  login_status     {}  where the operator's password stands on each
+                   firewall, from /etc/funhau5/logins.json: "data":
+                   operator, refused, running (a login_sync now), targets
+                   (each device: in_step, pending, error, detail, time);
+                   never a hash
+  setup_section    {"section": "firewall", "resume": "no", "position": 2,
+                   "total": 6}  one of setup's sections (T-083): setup.sh
+                   from /opt/funhau5/src/setup, in a transient unit of its
+                   own (funhau5-setup-<section>, so it carries on if the job
+                   worker restarts), followed until it ends; a run already
+                   going is followed instead; with "resume": "yes", a run
+                   that ended meanwhile gives its result instead of running
+                   again. Writes Funhau5's part of this VM's Notes in
+                   Proxmox. "data": section, rc, transient (worth trying
+                   again later: the network or a far end didn't answer)
+  update_check     {}  the newest release tag on the install's channel
+                   (/etc/funhau5/install.json: the public repo, or with
+                   source push the dev sync's bare repo on this VM);
+                   "data": current, latest, newer, notes (the release
+                   notes' address on GitHub, or ""), channel
+  update_apply     {"tag": "v0.1.0-dev.2"}  a newer release on the install's
+                   channel installed: a shallow clone beside the checkout
+                   (the verify step comes with T-088), compared with it,
+                   swapped in; the sections its changes touch written to
+                   the setup queue, which the job worker runs. Never older,
+                   never while a section runs. "data": from, to, sections,
+                   changed (how many files)
+  catalogue_check  {}  the honeypot catalogue (T-084): honeypots/catalogue.yml
+                   on the channel's branch, fetched into
+                   /var/lib/funhau5/catalogue.git; "data": modules (each:
+                   name, title, version, core, folder, summary,
+                   installable), core
+  catalogue_fetch  {"module": "honeypot_x"}  one catalogue module's folder
+                   added the way an upload is (module_add), ready to
+                   install; its manifest must say the catalogue's name and
+                   version; refused if it needs a newer core
+
+The one library outside the standard one is PyYAML (python3-yaml, which
+Ansible needs anyway), to read a module's results file.
+"""
+
+import contextlib
+import ctypes
+import ctypes.util
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+LOG_FILE = "/var/log/funhau5/runner.log"
+STATE_DIR = "/run/funhau5-run"
+PAM_SERVICE = "funhau5-midway"
+MAX_INPUT = 64 * 1024
+# Never follow a link planted in place of the log or state file (0 on Windows,
+# where only the tests run it).
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+# The firewall module: what Stage 2 keeps for us, and the module runner.
+FIREWALL_CORE_FILE = "/etc/funhau5/firewall/core.json"
+# The management DNS servers the Midway set (T-073), read again by Stage 2.
+GATEKEEPER_DNS_FILE = "/etc/funhau5/gatekeeper/dns.json"
+MODULE_RUN = "/opt/funhau5/bin/funhau5-module-run"
+MODULE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+# A forward's name, as the firewall modules accept it.
+FORWARD_NAME = re.compile(r"^[A-Za-z0-9 ._()-]{1,48}$")
+# How long a status call may take (the module waits 10 s per API call).
+STATUS_TIMEOUT = 120
+# Changing a WAN: many API calls, then up to a minute for DHCP's answer.
+WAN_TIMEOUT = 600
+# The core's own networks (LAN 1; the honeypots' segments and the resolver's).
+INTERNAL = ("203.0.113.0/24", "198.18.0.0/15")
+UPLINK_FIELDS = ("mode", "prefix", "gateway")
+
+# The core's own playbooks (honeypot segments), installed by Stage 2.
+CORE_DIR = "/opt/funhau5/core"
+CORE_LOG = "/var/log/funhau5/core.log"
+ANSIBLE_PLAYBOOK = "/usr/bin/ansible-playbook"
+# A new segment may need a firewall restart (up to the module's ready time).
+CORE_TIMEOUT = 3600
+# A honeypot: its segment, then its build (the module's own limit, 30 min
+# for Portspoof), then a restart and the health check.
+HONEYPOT_TIMEOUT = 2 * 3600
+# Enabling: a start, the health check, the firewall's forwards.
+ENABLE_TIMEOUT = 1200
+# The resolver's upstream: a few lookups and up to two restarts of Unbound.
+UPSTREAM_TIMEOUT = 300
+# The most a login_sync may take (two devices, each with its own wait), and
+# its lock: one at a time.
+LOGIN_TIMEOUT = 900
+LOGIN_LOCK = "login-sync.lock"
+# Where login_sync keeps each device's state; the operator's password and
+# its rules (Stage 1's: Proxmox's limits).
+LOGIN_FILE = "/etc/funhau5/logins.json"
+SHADOW_FILE = "/etc/shadow"
+CHPASSWD = "/usr/sbin/chpasswd"
+PASSWORD_MIN = 8
+PASSWORD_MAX = 64
+PASSWORD_TIMEOUT = 30
+HASH_KINDS = {"$6$": "SHA-512", "$5$": "SHA-256", "$y$": "yescrypt"}
+# A list on the firewall: a few API calls.
+LISTS_TIMEOUT = 300
+
+# Uploaded modules. The Midway (barker) leaves packages in UPLOADS_DIR.
+UPLOADS_DIR = "/var/lib/funhau5/uploads"
+HONEYPOT_MODULES_DIR = "/opt/funhau5/modules/honeypot"
+# In a module's folder: it came from an upload (built-in ones don't have it).
+UPLOADED_MARK = "uploaded.json"
+MAX_PACKAGE = 16 * 2**20  # the Midway's uploads.MAX_BYTES mirrors it
+MAX_UNPACKED = 64 * 2**20
+MAX_FILES = 500
+MAX_MANIFEST = 64 * 1024
+# Unpacking runs as the honeypot modules' user, never as root: whatever the
+# package does to bsdtar, it has no secrets there. bsdtar reads every format
+# and writes a plain tar, the only thing read here. Memory and CPU are capped.
+UNPACK_USER = "rigger"
+UNPACK = [
+    "/usr/bin/prlimit",
+    "--as=1073741824",
+    "--cpu=60",
+    "/usr/bin/bsdtar",
+    "-cf",
+    "-",
+    "--format",
+    "pax",
+    "@-",
+]
+UNPACK_TIMEOUT = 120
+MODULE_CHECK_TIMEOUT = 300
+# Left behind by file managers and version control; skipped.
+CLUTTER = {"__MACOSX", ".DS_Store", "Thumbs.db", "desktop.ini", ".git"}
+PATH_PART = re.compile(r"[A-Za-z0-9._+@-][A-Za-z0-9 ._+@-]{0,99}")
+
+# Bigtop exports (T-066): Fluent Bit as crier; the parser reads its part.
+LOGS_ROOT = "/var/lib/funhau5/logs"
+EXPORTS_CONF_DIR = "/etc/funhau5/exports"
+EXPORTS_SETTINGS = "/etc/funhau5/exports.json"
+EXPORTS_DIR = LOGS_ROOT + "/fluent-bit"
+EXPORTS_UNIT = "funhau5-crier.service"
+EXPORTS_USER = "crier"
+PARSE_USER = "fortuneteller"
+VERSION_FILE = "/etc/funhau5/version"
+FLUENT_BIT = "/opt/fluent-bit/bin/fluent-bit"
+FLUENT_BIT_METRICS = "http://127.0.0.1:2020/api/v1/metrics"
+EXPORTS_TIMEOUT = 60
+MAX_SERVERS = 8
+MAX_EVENT = (2048, 65536)
+MAX_CA = 32 * 1024
+SOURCE_FOLDER = re.compile(r"^(hp[0-9]{2}|dns|fw)-[0-9]{1,12}$")
+TEST_FILE_MAX = 2**20
+
+# Who may run what (the socket's group is the first lock, this the second).
+CALLERS = {"roustabout": None, "barker": {"check_login", "password_change", "login_status"}}
+# Login checks allowed per minute, whoever asks.
+LOGIN_CHECKS_PER_MINUTE = 10
+
+
+# What a message tells the operator when the firewall section must run (again).
+RUN_FIREWALL = "run the firewall section (sudo funhau5-setup firewall)"
+
+
+class Refused(Exception):
+    """The call itself is not allowed (exit code 2)."""
+
+
+# ------------------------------------------------------------ input checks
+
+
+class Int:
+    def __init__(self, low, high):
+        self.low, self.high = low, high
+
+    def check(self, name, value):
+        if type(value) is not int or not self.low <= value <= self.high:
+            raise Refused(f"{name} must be a whole number from {self.low} to {self.high}")
+        return value
+
+
+class Name:
+    PATTERN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.PATTERN.match(value):
+            raise Refused(f"{name} is not a valid name")
+        return value
+
+
+class Segment:
+    """A honeypot segment's name: HP01 ... HP99."""
+
+    PATTERN = re.compile(r"^HP(0[1-9]|[1-9][0-9])$")
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.PATTERN.match(value):
+            raise Refused(f"{name} must be a segment name, HP01 to HP99")
+        return value
+
+
+class HoneypotModule:
+    """A honeypot module's name: honeypot_ and lower-case letters, digits, _."""
+
+    PATTERN = re.compile(r"^honeypot_[a-z0-9_]{1,40}$")
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.PATTERN.match(value):
+            raise Refused(f"{name} must be a honeypot module's name")
+        return value
+
+
+class GuestName:
+    """A guest's name in Proxmox (a hostname), or "" for the module's default."""
+
+    PATTERN = re.compile(r"^([a-z][a-z0-9-]{0,62})?$")
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.PATTERN.match(value):
+            raise Refused(f"{name} must be empty or a hostname (a-z, 0-9, -)")
+        return value
+
+
+class Text:
+    """A short text matching a pattern; the action checks what it means."""
+
+    def __init__(self, pattern, what):
+        self.pattern, self.what = re.compile(pattern), what
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.pattern.fullmatch(value):
+            raise Refused(f"{name} must be {self.what}")
+        return value
+
+
+class Addresses:
+    """Public IPv4 addresses as one text, separated by commas."""
+
+    MAX = 4000
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9.,]{7,64000}", value):
+            raise Refused(f"{name} must be IPv4 addresses separated by commas")
+        parts = value.split(",")
+        if len(parts) > self.MAX:
+            raise Refused(f"{name} can hold up to {self.MAX} addresses")
+        for part in parts:
+            try:
+                address = ipaddress.IPv4Address(part)
+            except ValueError:
+                raise Refused(f"{name}: {part[:40]} is not an IPv4 address") from None
+            if not address.is_global or address.is_multicast:
+                raise Refused(f"{name}: {part} is not a public address")
+        return value
+
+    def shown(self, value):
+        """For the log: the list itself would fill it."""
+        return f"({value.count(',') + 1} addresses)"
+
+
+class Choice:
+    """One of a few fixed words."""
+
+    def __init__(self, *words):
+        self.words = words
+
+    def check(self, name, value):
+        if value not in self.words:
+            raise Refused(f"{name} must be one of: {', '.join(self.words)}")
+        return value
+
+
+LOG_FOLDER = re.compile(r"^(?:hp[0-9]{2}|dns)-[0-9]{1,12}$")
+HONEYPOT_LOG_FOLDER = re.compile(r"^hp[0-9]{2}-[0-9]{1,12}$")
+# Retention: days, and a size from 16 MiB to 1 TiB.
+LOGS_DAYS = (1, 1825)
+LOGS_BYTES = (16 * 2**20, 2**40)
+# The log disk's size in GiB, for a create that grows it (0: no change).
+LOGS_DISK_GB = (0, 65536)
+# A honeypot's interface cap in Mbit/s; 0 for none.
+CAP_MBIT = (0, 10000)
+# The operator's settings for a new honeypot (T-079); 0: the module's own.
+CORES = (0, 64)
+MEMORY_MB = (0, 262144)
+DISK_GB = (0, 4096)
+# Its forwards' ports: "<port on the guest>:<port on WAN 2, 0 for off>,...".
+PORTS = re.compile(r"([0-9]{1,5}:[0-9]{1,5}(,[0-9]{1,5}:[0-9]{1,5}){0,19})?")
+# A clean backup (T-059): <storage>:backup/vzdump-lxc-<id>-<date>_<time>.tar.zst
+BACKUP_VOLID = re.compile(
+    r"^[A-Za-z][A-Za-z0-9._-]{0,63}:backup/vzdump-lxc-[0-9]{3,9}-[0-9]{4}_[0-9]{2}_[0-9]{2}"
+    r"-[0-9]{2}_[0-9]{2}_[0-9]{2}\.tar\.zst$"
+)
+
+
+class LogFolder:
+    """A log folder: <segment>-<id>, e.g. hp04-1765800000 (dns: the resolver's)."""
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not LOG_FOLDER.match(value):
+            raise Refused(f"{name} must be a log folder's name")
+        return value
+
+
+class Ports:
+    """A honeypot's forwards' ports, as text: "23:2323,80:0"."""
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not PORTS.fullmatch(value):
+            raise Refused(f"{name} must be <port>:<port on WAN 2>, separated by commas")
+        seen = set()
+        for pair in value.split(",") if value else []:
+            port, outside = (int(n) for n in pair.split(":"))
+            if not 1 <= port <= 65535 or outside > 65535 or port in seen:
+                raise Refused(f"{name}: {pair} is not a port and its port on WAN 2")
+            seen.add(port)
+        return value
+
+
+def ports_list(value):
+    """Ports' text as the core takes it: [{"port", "outside"}]."""
+    return [
+        {"port": int(port), "outside": int(outside)}
+        for port, outside in (pair.split(":") for pair in value.split(",") if pair)
+    ]
+
+
+class Secret:
+    secret = True
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not 1 <= len(value) <= 1024 or "\0" in value:
+            raise Refused(f"{name} is not valid")
+        return value
+
+
+class NewPassword:
+    """A new password: Stage 1's rules, and one line for chpasswd."""
+
+    secret = True
+
+    def check(self, name, value):
+        if (
+            not isinstance(value, str)
+            or not PASSWORD_MIN <= len(value) <= PASSWORD_MAX
+            or value != value.strip()
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+        ):
+            raise Refused(
+                f"{name} must be {PASSWORD_MIN} to {PASSWORD_MAX} characters, "
+                "with no space at either end"
+            )
+        return value
+
+
+def validate(schema, data):
+    if not isinstance(data, dict):
+        raise Refused("the input must be a JSON object")
+    unknown = set(data) - set(schema)
+    if unknown:
+        raise Refused(f"unknown fields: {', '.join(sorted(unknown))}")
+    missing = set(schema) - set(data)
+    if missing:
+        raise Refused(f"missing fields: {', '.join(sorted(missing))}")
+    return {name: field.check(name, data[name]) for name, field in schema.items()}
+
+
+def loggable(schema, data):
+    out = {}
+    for name, value in data.items():
+        field = schema[name]
+        if getattr(field, "secret", False):
+            value = "(hidden)"
+        elif hasattr(field, "shown"):
+            value = field.shown(value)
+        out[name] = value
+    return out
+
+
+# ------------------------------------------------------------ output
+
+
+def emit(kind, **fields):
+    print(json.dumps({"type": kind, **fields}), flush=True)
+
+
+def progress(step, steps, message):
+    emit("progress", step=step, steps=steps, message=message)
+
+
+# What follows these words in a failure's lines is masked before the lines
+# reach runner.log or the job's log.
+_SECRET = re.compile(
+    r"(?i)((?:password|passwd|secret|token|api[_-]?key|apikey|authorization|key)"
+    r"[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+"
+)
+# The most lines of a failure passed on.
+FAIL_LINES = 20
+
+
+def mask(text):
+    return _SECRET.sub(r"\1(hidden)", text)
+
+
+def fail_detail(source, lines):
+    """A failure's details: its last lines, to runner.log and to the job's
+    log as "error" events, secrets masked."""
+    lines = [line.rstrip() for line in lines if line.strip()][-FAIL_LINES:]
+    for line in lines:
+        text = mask(f"{source}: {line}")[:2000]
+        log_line(text)
+        emit("error", message=text)
+
+
+def log_line(text):
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {text}\n"
+    try:
+        fd = os.open(LOG_FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT | NOFOLLOW, 0o640)
+        with os.fdopen(fd, "a") as f:
+            f.write(line)
+    except OSError:
+        sys.stderr.write(line)
+
+
+# ------------------------------------------------------------ actions
+
+
+def action_test(data):
+    for step in range(1, data["steps"] + 1):
+        progress(step, data["steps"], f"Test step {step}")
+        time.sleep(data["seconds"])
+    return True, f"Test finished: {data['steps']} steps."
+
+
+def action_check_login(data):
+    _limit_login_checks()
+    ok = pam_check(data["user"], data["password"])
+    return ok, "Login accepted." if ok else "Login refused."
+
+
+def _limit_login_checks():
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    path = os.path.join(STATE_DIR, "login-checks")
+    now = time.time()
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as f:
+        import fcntl
+
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            times = [t for t in json.loads(f.read() or "[]") if now - t < 60]
+        except (ValueError, TypeError):
+            times = []
+        if len(times) >= LOGIN_CHECKS_PER_MINUTE:
+            raise Refused("too many login checks in the last minute")
+        times.append(now)
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps(times))
+
+
+def pam_check(user, password):
+    """True if PAM accepts the password and the account (pam_acct_mgmt)."""
+    libpam = ctypes.CDLL(ctypes.util.find_library("pam"))
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+
+    class Handle(ctypes.Structure):
+        _fields_ = [("handle", ctypes.c_void_p)]
+
+    class Message(ctypes.Structure):
+        _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+    class Response(ctypes.Structure):
+        _fields_ = [("resp", ctypes.c_char_p), ("resp_retcode", ctypes.c_int)]
+
+    conv_func = ctypes.CFUNCTYPE(
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.POINTER(Message)),
+        ctypes.POINTER(ctypes.POINTER(Response)),
+        ctypes.c_void_p,
+    )
+
+    class Conv(ctypes.Structure):
+        _fields_ = [("conv", conv_func), ("appdata_ptr", ctypes.c_void_p)]
+
+    libc.calloc.restype = ctypes.c_void_p
+    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    libc.strdup.restype = ctypes.c_void_p
+    libc.strdup.argtypes = [ctypes.c_char_p]
+    libpam.pam_start.restype = ctypes.c_int
+    libpam.pam_start.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(Conv),
+        ctypes.POINTER(Handle),
+    ]
+    libpam.pam_authenticate.argtypes = [Handle, ctypes.c_int]
+    libpam.pam_acct_mgmt.argtypes = [Handle, ctypes.c_int]
+    libpam.pam_end.argtypes = [Handle, ctypes.c_int]
+
+    prompt_echo_off = 1
+    secret = password.encode()
+
+    def answer(count, messages, responses, _data):
+        # PAM frees the answers itself, so they are allocated with C's calloc.
+        address = libc.calloc(count, ctypes.sizeof(Response))
+        if not address:
+            return 5  # PAM_BUF_ERR
+        array = ctypes.cast(address, ctypes.POINTER(Response))
+        for i in range(count):
+            if messages[i].contents.msg_style == prompt_echo_off:
+                array[i].resp = ctypes.cast(libc.strdup(secret), ctypes.c_char_p)
+            array[i].resp_retcode = 0
+        responses[0] = array
+        return 0
+
+    callback = conv_func(answer)
+    handle = Handle()
+    conv = Conv(callback, None)
+    code = libpam.pam_start(
+        PAM_SERVICE.encode(), user.encode(), ctypes.byref(conv), ctypes.byref(handle)
+    )
+    if code != 0:
+        raise RuntimeError(f"pam_start failed ({code})")
+    code = libpam.pam_authenticate(handle, 0)
+    if code == 0:
+        code = libpam.pam_acct_mgmt(handle, 0)
+    libpam.pam_end(handle, code)
+    return code == 0
+
+
+def action_firewall_status(_data):
+    progress(1, 2, "Asking the firewall module for the firewall's status")
+    try:
+        module, module_input = _firewall_core()
+        ok, output = _module_call(module, "status", module_input)
+        if not ok:
+            return False, output
+        progress(2, 2, "Reading the module's answer")
+        data = _status_results(output)
+    except RuntimeError as e:  # our own messages, no secrets in them
+        return False, f"The firewall's status couldn't be read: {e}."
+    reboot = {True: "a reboot is pending", False: "no reboot pending", None: "reboot unknown"}
+    return (
+        True,
+        f"Firewall checked: {data['version']}, {reboot[data['reboot_pending']]}.",
+        data,
+    )
+
+
+def action_gatekeeper_status(_data):
+    progress(1, 2, "Asking the gatekeeper module for the gatekeeper's status")
+    try:
+        module, module_input = _firewall_core("gatekeeper")
+        ok, output = _module_call(module, "status", module_input)
+        if not ok:
+            return False, output
+        progress(2, 2, "Reading the module's answer")
+        data = _status_results(output, with_dns=True)
+    except RuntimeError as e:  # our own messages, no secrets in them
+        return False, f"The gatekeeper's status couldn't be read: {e}."
+    return True, f"Gatekeeper checked: {data['version']}.", data
+
+
+def action_gatekeeper_dns(data):
+    servers = [s for s in data["servers"].split(",") if s]
+    try:
+        for server in servers:
+            _dns_server(server)
+        if len(set(servers)) != len(servers):
+            raise RuntimeError("a server is listed twice")
+        module, module_input = _firewall_core("gatekeeper")
+        dns = {**_gatekeeper_dns_core(), "servers": servers}
+        progress(1, 2, "Asking the gatekeeper module to change the management DNS")
+        ok, output = _module_call(module, "set_dns", {**module_input, "dns": dns}, WAN_TIMEOUT)
+        if not ok:
+            return False, output
+        progress(2, 2, "Keeping the setting for Stage 2")
+        results = _module_results("set_dns", output)
+        _write_private_json(GATEKEEPER_DNS_FILE, {"servers": servers})
+    except RuntimeError as e:  # our own messages, no secrets in them
+        return False, f"The management DNS couldn't be changed: {e}."
+    to = ", ".join(servers) if servers else "the servers WAN 1 gets by DHCP"
+    changed = results.get("changed") is True
+    return (
+        True,
+        f"Management DNS {'now forwards' if changed else 'already forwarded'} to {to}.",
+        {"servers": servers, "changed": changed},
+    )
+
+
+def _dns_server(text):
+    """One upstream DNS server: an IPv4 address outside Funhau5's own networks."""
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        raise RuntimeError(f"{text!r} isn't an IPv4 address") from None
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+        raise RuntimeError(f"{ip} can't be a DNS server")
+    if any(ip in ipaddress.ip_network(n) for n in INTERNAL):
+        raise RuntimeError(f"{ip} is inside Funhau5's own internal networks")
+
+
+def _gatekeeper_core(key):
+    """One more thing Stage 2 kept for the gatekeeper (core.json's
+    "gatekeeper" key): "dns" or "hairpin"; None if it isn't there."""
+    try:
+        fd = os.open(FIREWALL_CORE_FILE, os.O_RDONLY | NOFOLLOW)
+        with os.fdopen(fd) as f:
+            return (json.load(f).get("gatekeeper") or {}).get(key)
+    except (OSError, ValueError, AttributeError) as e:
+        raise RuntimeError(f"can't read {FIREWALL_CORE_FILE}: {e}") from e
+
+
+def _gatekeeper_dns_core():
+    """What Stage 2 gave the gatekeeper's DNS (which segments it serves)."""
+    dns = _gatekeeper_core("dns")
+    if not isinstance(dns, dict) or not isinstance(dns.get("serve"), list):
+        raise RuntimeError(f"{FIREWALL_CORE_FILE} has no gatekeeper DNS; {RUN_FIREWALL}")
+    return {"serve": [str(n) for n in dns["serve"]]}
+
+
+def _gatekeeper_hairpin(wan2_address):
+    """The gatekeeper's hairpin guard brought up to date (T-071): its WAN 1
+    rule drops anything arriving from WAN 2's address, so it must follow
+    WAN 2. The same apply_policy call Stage 2 makes (gk_lists.yml), with the
+    segment, list and rules Stage 2 kept in core.json."""
+    hairpin = _gatekeeper_core("hairpin")
+    if (
+        not isinstance(hairpin, dict)
+        or not isinstance(hairpin.get("segment"), str)
+        or not isinstance(hairpin.get("list"), str)
+        or not isinstance(hairpin.get("rules"), list)
+    ):
+        raise RuntimeError(f"{FIREWALL_CORE_FILE} has no hairpin rule; {RUN_FIREWALL}")
+    module, module_input = _firewall_core("gatekeeper")
+    segment = hairpin["segment"]
+    ok, output = _module_call(
+        module,
+        "apply_policy",
+        {
+            **module_input,
+            "segment": {"name": segment},
+            "lists": {hairpin["list"]: [wan2_address]},
+            "rules": {segment: hairpin["rules"]},
+        },
+        WAN_TIMEOUT,
+    )
+    if not ok:
+        raise RuntimeError(output.rstrip("."))
+    _module_results("apply_policy", output)
+
+
+def _write_private_json(path, value):
+    """Write a root-only JSON file in one step (a temporary file, then a rename)."""
+    folder = os.path.dirname(path)
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".tmp.", dir=folder)
+        with os.fdopen(fd, "w") as f:
+            json.dump(value, f)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError as e:
+        raise RuntimeError(f"the change is made, but {path} couldn't be written: {e}") from e
+
+
+def _firewall_core(which="firewall"):
+    """A module's name and its input, as Stage 2 left them.
+
+    which: "firewall" (the honeypots' firewall) or "gatekeeper" (the
+    management router, under the file's "gatekeeper" key).
+    """
+    try:
+        fd = os.open(FIREWALL_CORE_FILE, os.O_RDONLY | NOFOLLOW)
+        with os.fdopen(fd) as f:
+            core = json.load(f)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"can't read {FIREWALL_CORE_FILE}: {e}") from e
+    if which == "gatekeeper":
+        core = core.get("gatekeeper") if isinstance(core, dict) else None
+        if not isinstance(core, dict):
+            raise RuntimeError(f"{FIREWALL_CORE_FILE} has no gatekeeper")
+    if not isinstance(core, dict) or not isinstance(core.get("input"), dict):
+        raise RuntimeError(f"{FIREWALL_CORE_FILE} has no input")
+    module = core.get("module")
+    if not isinstance(module, str) or not MODULE_NAME.match(module):
+        raise RuntimeError(f"{FIREWALL_CORE_FILE} names no valid module")
+    return module, core["input"]
+
+
+def _module_call(module, entry_point, module_input, timeout=None):
+    """Run one entry point: (True, its results file) or (False, why not)."""
+    timeout = STATUS_TIMEOUT if timeout is None else timeout
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{entry_point}.", dir=STATE_DIR) as indir:
+        # JSON is YAML too: module-run passes input.yml to Ansible as is.
+        fd = os.open(os.path.join(indir, "input.yml"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"funhau5_input": module_input}, f)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C.UTF-8"}
+        proc = subprocess.Popen(  # noqa: S603 (fixed program, checked arguments)
+            [MODULE_RUN, module, entry_point, indir],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _stop(proc)
+            fail_detail(f"{module} {entry_point}", [f"no answer within {timeout} s, stopped"])
+            return False, f"The firewall module's {entry_point} took over {timeout} s."
+    if proc.returncode != 0:
+        fail_detail(f"{module} {entry_point}", err.splitlines())
+        why = _failure(err).rstrip(".")
+        return False, f"The firewall module's {entry_point} failed{': ' + why if why else ''}."
+    return True, out
+
+
+def _stop(proc):
+    """Stop module-run and everything it started (sudo, Ansible)."""
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.communicate(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _failure(err):
+    """The module's own failure message, from Ansible's output, if it gave one."""
+    found = re.findall(r'"msg": "((?:[^"\\]|\\.){1,300})"', err)
+    return found[-1].replace('\\"', '"') if found else ""
+
+
+def action_firewall_wan(data):
+    wan, mode = data["wan"], data["mode"]
+    title = f"WAN {wan[-1]}"
+    try:
+        segment = {"name": wan, "address": "dhcp"}
+        if mode == "static":
+            segment.update(_static_uplink(data["address"], data["gateway"]))
+        elif data["address"] or data["gateway"]:
+            raise RuntimeError("DHCP takes no address and no gateway")
+        # WAN 1 belongs to the gatekeeper, WAN 2 to the honeypots' firewall.
+        which = "gatekeeper" if wan == "wan1" else "firewall"
+        module, module_input = _firewall_core(which)
+        known = [s for s in module_input.get("segments") or [] if s.get("name") == wan]
+        if len(known) != 1:
+            raise RuntimeError(f"the {which} has no {title}; {RUN_FIREWALL}")
+        segment.update(role=known[0].get("role"), nic=known[0].get("nic"))
+        # WAN 2 has a third step: the gatekeeper's hairpin guard follows it.
+        steps = 3 if wan == "wan2" else 2
+        progress(1, steps, f"Asking the {which} module to change {title}")
+        ok, output = _module_call(
+            module, "set_uplink", {**module_input, "segment": segment}, WAN_TIMEOUT
+        )
+        if not ok:
+            return False, output
+        progress(2, steps, "Reading the module's answer")
+        address = _module_results("set_uplink", output).get("address")
+        try:
+            address = str(ipaddress.IPv4Address(address))
+        except ValueError:
+            raise RuntimeError("set_uplink gave no valid address") from None
+        if mode == "static" and address != segment["address"]:
+            raise RuntimeError(f"the firewall still shows {address}")
+    except RuntimeError as e:  # our own messages, no secrets in them
+        return False, f"{title} couldn't be changed: {e}."
+    how = "by DHCP" if mode == "dhcp" else "static"
+    if wan == "wan2":
+        progress(3, steps, f"Telling the gatekeeper WAN 2's address ({address})")
+        try:
+            _gatekeeper_hairpin(address)
+        except RuntimeError as e:
+            return (
+                False,
+                f"{title} is set: {address}, {how}; but the gatekeeper's hairpin guard"
+                f" couldn't follow it: {e}. Set WAN 2 again, or {RUN_FIREWALL}.",
+            )
+    return (
+        True,
+        f"{title} is set: {address}, {how}.",
+        {"wan": wan, "mode": mode, "address": address},
+    )
+
+
+# ------------------------------------------------------------ a WAN's MAC (T-076)
+
+# Each WAN's guest, as the setup names it (roles/firewall/defaults), and its
+# kind in Proxmox.
+WAN_GUESTS = {"wan1": ("g473k33p3r", "lxc"), "wan2": ("p4ch1nk0", "qemu")}
+MAC_TEXT = r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}"
+# How long Proxmox's shutdown and start tasks may take (the shutdown asks
+# nicely for POWER_SHUTDOWN seconds, then stops the guest).
+POWER_SHUTDOWN = 120
+POWER_WAIT = 240
+# How long the firewall may take to come back and show WAN 2's address.
+WAN2_ADDRESS_WAIT = 600
+WAN2_ADDRESS_EVERY = 15
+
+
+def wan_mac(text):
+    """A WAN's new MAC, checked: unicast and not all zeros (the locally
+    administered bit either way); in upper case."""
+    mac = text.upper()
+    if not re.fullmatch(MAC_TEXT, mac):
+        raise RuntimeError(f"{text!r} isn't a MAC address (AA:BB:CC:DD:EE:FF)")
+    if int(mac[:2], 16) & 1:
+        raise RuntimeError(f"{mac} is a multicast address; a card needs a unicast one")
+    if mac == "00:00:00:00:00:00":
+        raise RuntimeError("00:00:00:00:00:00 can't be a card's MAC")
+    return mac
+
+
+def nic_mac(value, kind):
+    """The MAC in a Proxmox card setting: a VM's model=MAC (its first part),
+    a container's hwaddr=MAC; None if it has none."""
+    for i, part in enumerate(value.split(",")):
+        name, sep, v = part.partition("=")
+        if sep and re.fullmatch(MAC_TEXT, v) and (name == "hwaddr" if kind == "lxc" else i == 0):
+            return v.upper()
+    return None
+
+
+def nic_with_mac(value, mac, kind):
+    """A Proxmox card setting with its MAC replaced, the rest kept as it was."""
+    parts = value.split(",")
+    for i, part in enumerate(parts):
+        name, sep, v = part.partition("=")
+        if sep and re.fullmatch(MAC_TEXT, v) and (name == "hwaddr" if kind == "lxc" else i == 0):
+            parts[i] = f"{name}={mac}"
+            return ",".join(parts)
+    raise RuntimeError("its WAN card has no MAC to change")
+
+
+def nic_bridge(value):
+    for part in value.split(","):
+        name, _, v = part.partition("=")
+        if name == "bridge":
+            return v
+    return None
+
+
+def wan_nic(config, bridge, kind):
+    """The guest's one card on the WAN bridge: (its key, its setting, its MAC)."""
+    found = [
+        (key, value)
+        for key, value in sorted(config.items())
+        if re.fullmatch(r"net[0-9]+", str(key)) and isinstance(value, str)
+        if nic_bridge(value) == bridge
+    ]
+    if len(found) != 1:
+        raise RuntimeError(f"it has {len(found)} cards on the WAN bridge {bridge}, not one")
+    key, value = found[0]
+    mac = nic_mac(value, kind)
+    if mac is None:
+        raise RuntimeError(f"its WAN card {key} has no MAC")
+    return key, value, mac
+
+
+def _pve_guest(access, node, name, kind):
+    """The VM ID of Funhau5's guest with this name (tagged funhau5)."""
+    found = [
+        int(g["vmid"])
+        for g in _pve(access, "GET", f"/nodes/{node}/{kind}") or []
+        if g.get("name") == name and "funhau5" in str(g.get("tags", "")).split(";")
+    ]
+    if len(found) != 1:
+        raise RuntimeError(f"{len(found)} Funhau5 guests named {name} on {access['PVE_NODE']}")
+    return found[0]
+
+
+def _wan_bridge(access, node):
+    """The WAN bridge: the one this VM's first card is on."""
+    me = _pve_guest(access, node, socket.gethostname().split(".")[0], "qemu")
+    config = _pve(access, "GET", f"/nodes/{node}/qemu/{me}/config") or {}
+    bridge = nic_bridge(str(config.get("net0", "")))
+    if not bridge:
+        raise RuntimeError("this VM's first card is on no bridge")
+    return bridge
+
+
+def _pve_task(access, node, upid, timeout=POWER_WAIT):
+    """Wait for a Proxmox task to end; raise if it failed."""
+    if not isinstance(upid, str) or not upid.startswith("UPID:"):
+        return
+    deadline = time.monotonic() + timeout
+    path = f"/nodes/{node}/tasks/{urllib_quote(upid)}/status"
+    while time.monotonic() < deadline:
+        status = _pve(access, "GET", path) or {}
+        if status.get("status") == "stopped":
+            if status.get("exitstatus") != "OK":
+                raise RuntimeError(f"Proxmox's task ended with {status.get('exitstatus')!r}")
+            return
+        time.sleep(2)
+    raise RuntimeError(f"Proxmox's task took over {timeout} s")
+
+
+def _pve_power(access, node, base, action):
+    """Shut a guest down (stopped after POWER_SHUTDOWN s) or start it, and
+    wait; nothing if it is already so."""
+    state = (_pve(access, "GET", f"{base}/status/current") or {}).get("status")
+    if (action == "shutdown") == (state == "stopped"):
+        return
+    fields = {"timeout": POWER_SHUTDOWN, "forceStop": 1} if action == "shutdown" else {}
+    _pve_task(access, node, _pve(access, "POST", f"{base}/status/{action}", fields))
+
+
+def _wan2_address():
+    """WAN 2's address, from the firewall module's status, once the firewall
+    answers again."""
+    deadline = time.monotonic() + WAN2_ADDRESS_WAIT
+    why = "no answer"
+    while time.monotonic() < deadline:
+        module, module_input = _firewall_core()
+        ok, output = _module_call(module, "status", module_input)
+        if ok:
+            address = _status_results(output)["addresses"].get("wan2")
+            try:
+                return str(ipaddress.IPv4Address(address))
+            except ValueError:
+                why = "no WAN 2 address yet"
+        else:
+            why = output.rstrip(".")
+        time.sleep(WAN2_ADDRESS_EVERY)
+    raise RuntimeError(
+        f"the firewall didn't show WAN 2's address within {WAN2_ADDRESS_WAIT} s ({why})"
+    )
+
+
+def action_wan_mac(data):
+    wan = data["wan"]
+    title = f"WAN {wan[-1]}"
+    name, kind = WAN_GUESTS[wan]
+    steps = 5 if wan == "wan2" else 4
+    try:
+        mac = wan_mac(data["mac"])
+        progress(1, steps, f"Finding {name} and its {title} card")
+        access = _pve_access()
+        node = urllib_quote(access["PVE_NODE"])
+        vmid = _pve_guest(access, node, name, kind)
+        base = f"/nodes/{node}/{kind}/{vmid}"
+        bridge = _wan_bridge(access, node)
+        key, value, old = wan_nic(_pve(access, "GET", f"{base}/config") or {}, bridge, kind)
+    except (RuntimeError, OSError, ValueError) as e:
+        return False, f"{title}'s MAC couldn't be changed: {e}."
+    out = {"wan": wan, "mac": mac, "old": old, "changed": False}
+    if old == mac:
+        return True, f"{title} already has the MAC {mac}: nothing changed.", out
+    log_line(f"wan_mac: {title} on {name} ({vmid}) {key}: {old} -> {mac}")
+    try:
+        progress(2, steps, f"Shutting {name} down")
+        _pve_power(access, node, base, "shutdown")
+        progress(3, steps, f"Setting {title}'s MAC to {mac}")
+        _pve(access, "PUT", f"{base}/config", {key: nic_with_mac(value, mac, kind)})
+    except (RuntimeError, OSError, ValueError) as e:
+        try:
+            _pve_power(access, node, base, "start")
+        except (RuntimeError, OSError, ValueError) as again:
+            log_line(f"wan_mac: {name} didn't start again: {again}")
+        return False, f"{title}'s MAC couldn't be changed ({old} kept): {e}."
+    out["changed"] = True
+    try:
+        progress(4, steps, f"Starting {name}")
+        _pve_power(access, node, base, "start")
+    except (RuntimeError, OSError, ValueError) as e:
+        why = f"{name} didn't start with the new MAC: {e}"
+        try:
+            _pve(access, "PUT", f"{base}/config", {key: value})
+            _pve_power(access, node, base, "start")
+        except (RuntimeError, OSError, ValueError) as again:
+            return (
+                False,
+                f"{why}; and the old MAC couldn't be put back: {again}. Check it in Proxmox.",
+            )
+        out.update(mac=old, changed=False)
+        return False, f"{why}. The old MAC ({old}) is back and it runs again."
+    if wan == "wan2":
+        progress(5, steps, "Waiting for WAN 2's address, then telling the gatekeeper")
+        try:
+            out["address"] = _wan2_address()
+            _gatekeeper_hairpin(out["address"])
+        except RuntimeError as e:
+            return (
+                False,
+                f"{title}'s MAC is {mac} and the firewall runs again, but the gatekeeper's"
+                f" hairpin guard couldn't follow WAN 2's address: {e}. Set WAN 2's address again"
+                f" on the firewall's page, or {RUN_FIREWALL}.",
+                out,
+            )
+        return True, f"{title}'s MAC is now {mac} (was {old}); its address: {out['address']}.", out
+    return True, f"{title}'s MAC is now {mac} (was {old}); {name} runs again.", out
+
+
+def _static_uplink(address, gateway):
+    """A static address, checked: the segment's address, prefix and gateway."""
+    try:
+        mine = ipaddress.IPv4Interface(address)
+        gw = ipaddress.IPv4Address(gateway)
+    except ValueError:
+        raise RuntimeError("the address or the gateway isn't a valid IPv4 address") from None
+    net = mine.network
+    if "/" not in address or not 8 <= net.prefixlen <= 30:
+        raise RuntimeError("the address needs a prefix from /8 to /30")
+    ends = (net.network_address, net.broadcast_address)
+    if mine.ip in ends or mine.is_multicast or mine.is_loopback or mine.is_link_local:
+        raise RuntimeError(f"{mine.ip} can't be used as an address")
+    if gw not in net or gw in ends or gw == mine.ip:
+        raise RuntimeError(f"the gateway must be another address in {net}")
+    if any(net.overlaps(ipaddress.ip_network(n)) for n in INTERNAL):
+        raise RuntimeError(f"{net} overlaps Funhau5's own internal networks")
+    return {"address": str(mine.ip), "prefix": net.prefixlen, "gateway": str(gw)}
+
+
+def _module_results(entry_point, text):
+    """The results file of an entry point that may not ask for anything."""
+    import yaml
+
+    try:
+        results = yaml.safe_load(text) if text.strip() else None
+    except yaml.YAMLError as e:
+        raise RuntimeError(f"{entry_point} gave a results file that isn't YAML: {e}") from e
+    if not isinstance(results, dict):
+        raise RuntimeError(f"{entry_point} gave no results")
+    requests = results.get("requests") or []
+    if requests:
+        raise RuntimeError(f"{entry_point} asked for {requests!r}; it may not ask for anything")
+    return results
+
+
+def _status_results(text, with_dns=False):
+    """Check what status gave back; only what the core knows is passed on.
+    with_dns: the gatekeeper's, which says what its DNS forwards to."""
+    results = _module_results("status", text)
+    version = results.get("version")
+    if not isinstance(version, str) or not 0 < len(version) <= 100:
+        raise RuntimeError("status gave no valid version")
+    addresses = results.get("addresses") or {}
+    if not isinstance(addresses, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and len(k) <= 32 and len(v) <= 64
+        for k, v in addresses.items()
+    ):
+        raise RuntimeError("status gave invalid addresses")
+    reboot = results.get("reboot_pending")
+    if reboot is not None and not isinstance(reboot, bool):
+        raise RuntimeError("status gave an invalid reboot_pending")
+    uplinks = results.get("uplinks") or {}
+    if not isinstance(uplinks, dict) or not all(
+        isinstance(u, dict)
+        and all(isinstance(u.get(k), str) and len(u[k]) <= 64 for k in UPLINK_FIELDS)
+        for u in uplinks.values()
+    ):
+        raise RuntimeError("status gave invalid uplinks")
+    out = {
+        "version": version,
+        "addresses": addresses,
+        "uplinks": {str(n): {k: u[k] for k in UPLINK_FIELDS} for n, u in uplinks.items()},
+        "reboot_pending": reboot,
+    }
+    if with_dns:
+        dns = results.get("dns") or {}
+        lists = [dns.get("servers") or [], dns.get("uplink_servers") or []]
+        if not isinstance(dns, dict) or not all(
+            isinstance(x, list)
+            and len(x) <= 8
+            and all(isinstance(a, str) and 0 < len(a) <= 45 for a in x)
+            for x in lists
+        ):
+            raise RuntimeError("status gave invalid DNS servers")
+        out["dns"] = {"servers": lists[0], "uplink_servers": lists[1]}
+    return out
+
+
+def action_segment_create(_data):
+    try:
+        return _segment_create()
+    except RuntimeError as e:  # our own messages, no secrets in them
+        return False, f"The segment couldn't be created: {e}."
+
+
+def action_segment_remove(data):
+    try:
+        return _segment_remove(data["segment"])
+    except RuntimeError as e:
+        return False, f"Segment {data['segment']} couldn't be removed: {e}."
+
+
+def action_doh_servers(data):
+    addresses = data["addresses"].split(",")
+    try:
+        ok, result = _core_playbook(
+            "segment.yml",
+            {"segment_action": "doh", "segment_doh_addresses": addresses},
+            timeout=LISTS_TIMEOUT,
+        )
+        if not ok:
+            return False, result
+        count = _small_int(result, "count", "segment")
+    except RuntimeError as e:
+        return False, f"The DNS over HTTPS servers couldn't be updated: {e}."
+    changed = result.get("changed") is True
+    return (
+        True,
+        f"The firewall {'now has' if changed else 'already had'} {count} DNS over HTTPS servers.",
+        {"count": count, "changed": changed},
+    )
+
+
+def _segment_create():
+    ok, result = _core_playbook("segment.yml", {"segment_action": "create"})
+    if not ok:
+        return False, result
+    data = _segment_result(
+        result, ("segment", "bridge", "firewall_nic", "mac", "network", "gateway", "guest")
+    )
+    data["reused_spare"] = result.get("reused_spare") is True
+    how = " (a spare reused)" if data["reused_spare"] else ""
+    return (
+        True,
+        f"Segment {data['segment']} created: {data['network']} on {data['bridge']}{how}.",
+        data,
+    )
+
+
+def _segment_remove(name):
+    ok, result = _core_playbook("segment.yml", {"segment_action": "remove", "segment_name": name})
+    if not ok:
+        return False, result
+    if result.get("segment") != name:
+        return False, "The segment playbook answered for another segment."
+    if result.get("removed") is not True:
+        return (
+            True,
+            f"Segment {name} isn't there: nothing to do.",
+            {"segment": name, "removed": False},
+        )
+    bridge = _segment_result(result, ("bridge",))["bridge"]
+    return (
+        True,
+        f"Segment {name} removed; {bridge} kept as a spare.",
+        {
+            "segment": name,
+            "removed": True,
+            "bridge": bridge,
+        },
+    )
+
+
+def _segment_result(result, fields, playbook="segment"):
+    """Only short plain strings are passed on."""
+    out = {}
+    for field in fields:
+        value = result.get(field)
+        if (
+            not isinstance(value, str)
+            or not 0 < len(value) <= 64
+            or not re.match(r"^[A-Za-z0-9.:/_-]+$", value)
+        ):
+            raise RuntimeError(f"the {playbook} playbook gave no valid {field}")
+        out[field] = value
+    return out
+
+
+def _small_int(result, field, playbook, low=0, high=999999999):
+    value = result.get(field)
+    if type(value) is not int or not low <= value <= high:
+        raise RuntimeError(f"the {playbook} playbook gave no valid {field}")
+    return value
+
+
+def action_honeypot_create(data):
+    try:
+        return _honeypot_create(data)
+    except RuntimeError as e:
+        return False, f"The honeypot couldn't be created: {e}."
+
+
+def action_honeypot_rebuild(data):
+    """Delete (logs kept), create again on the same segment in the same log
+    folder, then enable again if asked: three steps, each as on its own."""
+    segment = data["segment"]
+    try:
+        progress(1, 3, f"Deleting the honeypot on {segment} (its logs kept)")
+        ok, message, *rest = _honeypot_delete(segment, "keep")
+        if not ok:
+            return False, f"The honeypot on {segment} couldn't be rebuilt: {message}"
+        gone = rest[0]
+        if not gone["deleted"] or gone["logs"] != "kept" or not gone["logs_folder"]:
+            return False, (
+                f"The honeypot on {segment} couldn't be rebuilt: there was no honeypot"
+                " with logs to carry on in. Install it instead."
+            )
+        progress(2, 3, f"Building it again on {segment}")
+        ok, message, *rest = _honeypot_create(
+            dict(data, logs_folder=gone["logs_folder"]), segment=segment
+        )
+        if not ok:
+            return False, (
+                f"The honeypot on {segment} was deleted for its rebuild (its logs kept),"
+                f" but couldn't be built again: {message} Install it again."
+            )
+        made = rest[0]
+        made["state"] = "stopped"
+        if data["after"] == "enable":
+            progress(3, 3, "Enabling it again")
+            ok, message, *rest = _honeypot_power("enable", segment)
+            if not ok:
+                # Rebuilt all the same: the Midway's register takes the new guest.
+                return (
+                    False,
+                    f"The honeypot on {segment} was rebuilt, but couldn't be enabled"
+                    f" again: {message}",
+                    made,
+                )
+            made["state"] = "exposed"
+            made["forwards"] = rest[0]["forwards"]
+    except RuntimeError as e:
+        return False, f"The honeypot on {segment} couldn't be rebuilt: {e}."
+    how = "enabled again" if made["state"] == "exposed" else "left stopped"
+    return (
+        True,
+        f"Honeypot {made['name']} rebuilt on {segment} from {made['module']}"
+        f" {made['module_version'] or ''}, carrying on in its logs ({made['logs']}), {how}.",
+        made,
+    )
+
+
+def action_honeypot_purge(data):
+    """The honeypot (if any) with its logs, every kept log folder of the
+    module, and an uploaded module's files."""
+    module, segment = data["module"], data["segment"]
+    out = {"module": module, "deleted": False, "logs_deleted": 0, "removed": False}
+    try:
+        if segment:
+            progress(1, 3, f"Deleting the honeypot on {segment} and its logs")
+            ok, message, *rest = _honeypot_delete(segment, "delete")
+            if not ok:
+                return False, f"{module} couldn't be purged: {message}"
+            out["deleted"] = rest[0]["deleted"]
+            out["logs_deleted"] += rest[0]["logs"] == "deleted"
+        progress(2, 3, "Deleting its kept logs")
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {"honeypot_action": "logs_purge", "honeypot_module": module},
+            out_var="honeypot_out",
+        )
+        if not ok:
+            return False, f"{module} couldn't be purged: {result}"
+        folders = result.get("deleted")
+        if result.get("module") != module or not isinstance(folders, list):
+            raise RuntimeError("the honeypot playbook gave no valid answer")
+        if not all(isinstance(f, str) and HONEYPOT_LOG_FOLDER.match(f) for f in folders):
+            raise RuntimeError("the honeypot playbook gave an invalid log folder")
+        out["logs_deleted"] += len(folders)
+        progress(3, 3, "Its files")
+        target = os.path.join(HONEYPOT_MODULES_DIR, module)
+        if os.path.lexists(target) and _is_uploaded(target):
+            ok, message, *rest = _module_remove(module)
+            if not ok:
+                return False, f"{module}'s honeypot and logs were deleted, but {message}"
+            out["removed"] = rest[0]["removed"]
+    except RuntimeError as e:
+        return False, f"{module} couldn't be purged: {e}."
+    parts = []
+    if out["deleted"]:
+        parts.append(f"its honeypot on {segment} deleted")
+    n = out["logs_deleted"]
+    parts.append(f"{n} log folder{'s' if n != 1 else ''} deleted")
+    parts.append("its files removed" if out["removed"] else "its settings back to the module's")
+    return True, f"{module} purged: " + ", ".join(parts) + ".", out
+
+
+def action_honeypot_delete(data):
+    try:
+        return _honeypot_delete(data["segment"], data["logs"])
+    except RuntimeError as e:
+        return False, f"The honeypot on {data['segment']} couldn't be deleted: {e}."
+
+
+def action_honeypot_enable(data):
+    try:
+        return _honeypot_power("enable", data["segment"])
+    except RuntimeError as e:
+        return False, f"The honeypot on {data['segment']} couldn't be enabled: {e}."
+
+
+def action_honeypot_disable(data):
+    try:
+        return _honeypot_power("disable", data["segment"])
+    except RuntimeError as e:
+        return False, f"The honeypot on {data['segment']} couldn't be disabled: {e}."
+
+
+def action_honeypot_reset(data):
+    segment, after = data["segment"], data["after"]
+    try:
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {
+                "honeypot_action": "reset",
+                "honeypot_segment": segment,
+                "honeypot_reset_after": after,
+            },
+            out_var="honeypot_out",
+            timeout=CORE_TIMEOUT,
+        )
+        if not ok:
+            return False, result
+        if result.get("segment") != segment:
+            return False, "The honeypot playbook answered for another segment."
+        state = "exposed" if after == "enable" else "stopped"
+        if result.get("state") != state:
+            return False, "The honeypot playbook gave back another state."
+        data = {"segment": segment, "state": state}
+        data.update(_segment_result(result, ("name", "module"), "honeypot"))
+        data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+        data["backup"] = _backup_volid(result, "backup")
+        data["streams"] = _small_int(result, "streams", "honeypot", 0, 64)
+    except RuntimeError as e:
+        return False, f"The honeypot on {segment} couldn't be reset: {e}."
+    how = "enabled again" if after == "enable" else "left stopped"
+    return (
+        True,
+        f"Honeypot {data['name']} on {segment} reset to its clean backup, {how}.",
+        data,
+    )
+
+
+def _backup_volid(result, field):
+    """A clean backup's volume ID, as Proxmox names vzdump's files."""
+    value = result.get(field)
+    if not isinstance(value, str) or not BACKUP_VOLID.match(value):
+        raise RuntimeError(f"the honeypot playbook gave no valid {field}")
+    return value
+
+
+def action_honeypot_internet(data):
+    segment, want = data["segment"], data["internet"]
+    try:
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {
+                "honeypot_action": "internet",
+                "honeypot_segment": segment,
+                "honeypot_internet": want,
+            },
+            out_var="honeypot_out",
+            timeout=ENABLE_TIMEOUT,
+        )
+        if not ok:
+            return False, result
+        if result.get("segment") != segment:
+            return False, "The honeypot playbook answered for another segment."
+        if result.get("internet") is not (want == "on"):
+            return False, "The honeypot playbook gave back another internet access."
+        data = {"segment": segment, "internet": want == "on"}
+        data.update(_segment_result(result, ("name",), "honeypot"))
+        data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+    except RuntimeError as e:
+        return False, f"The internet access of {segment} couldn't be changed: {e}."
+    what = "allowed" if want == "on" else "blocked"
+    return True, f"Honeypot {data['name']} on {segment}: internet access {what}.", data
+
+
+def action_honeypot_cap(data):
+    segment, mbit = data["segment"], data["mbit"]
+    try:
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {
+                "honeypot_action": "cap",
+                "honeypot_segment": segment,
+                "honeypot_cap_mbit": mbit,
+            },
+            out_var="honeypot_out",
+            timeout=ENABLE_TIMEOUT,
+        )
+        if not ok:
+            return False, result
+        if result.get("segment") != segment:
+            return False, "The honeypot playbook answered for another segment."
+        if _small_int(result, "cap", "honeypot", *CAP_MBIT) != mbit:
+            return False, "The honeypot playbook gave back another cap."
+        data = {"segment": segment, "cap": mbit}
+        data.update(_segment_result(result, ("name",), "honeypot"))
+        data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+    except RuntimeError as e:
+        return False, f"The interface cap of {segment} couldn't be changed: {e}."
+    what = f"capped at {mbit:,} Mbit/s" if mbit else "no cap"
+    return True, f"Honeypot {data['name']} on {segment}: interface {what}.", data
+
+
+def _honeypot_power(action, segment):
+    ok, result = _core_playbook(
+        "honeypot.yml",
+        {"honeypot_action": action, "honeypot_segment": segment},
+        out_var="honeypot_out",
+        timeout=ENABLE_TIMEOUT,
+    )
+    if not ok:
+        return False, result
+    if result.get("segment") != segment:
+        return False, "The honeypot playbook answered for another segment."
+    if action == "disable" and result.get("found") is not True:
+        return (
+            True,
+            f"No honeypot on {segment}: nothing to do.",
+            {"segment": segment, "found": False},
+        )
+    data = {"segment": segment, "found": True}
+    data.update(_segment_result(result, ("name", "state"), "honeypot"))
+    data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+    if action == "enable":
+        forwards = result.get("forwards")
+        if not isinstance(forwards, list) or len(forwards) > 64:
+            raise RuntimeError("the honeypot playbook gave no valid forwards")
+        if not all(isinstance(f, str) and FORWARD_NAME.match(f) for f in forwards):
+            raise RuntimeError("the honeypot playbook gave an invalid forward name")
+        data["forwards"] = forwards
+        data["streams"] = _small_int(result, "streams", "honeypot", 0, 64)
+        health = result.get("health")
+        if not isinstance(health, dict):
+            raise RuntimeError("the honeypot playbook gave no valid health")
+        data["health"] = {
+            k: _small_int(health, k, "honeypot", 0, 65535) for k in ("open", "banners")
+        }
+        what = ", ".join(data["forwards"]) or "no forwards"
+        return (
+            True,
+            f"Honeypot {data['name']} enabled on {segment}: running, exposed ({what}).",
+            data,
+        )
+    data["was_exposed"] = result.get("was_exposed") is True
+    return True, f"Honeypot {data['name']} disabled: forwards taken back, stopped.", data
+
+
+def _honeypot_create(data, segment=""):
+    """data: honeypot_create's input; segment: the one to use (a rebuild)."""
+    module, name, reuse = data["module"], data["name"], data["logs_folder"]
+    ok, result = _core_playbook(
+        "honeypot.yml",
+        {
+            "honeypot_action": "create",
+            "honeypot_module": module,
+            "honeypot_name": name,
+            "honeypot_logs_days": data["logs_days"],
+            "honeypot_logs_bytes": data["logs_bytes"],
+            "honeypot_logs_disk_gb": data["logs_disk_gb"],
+            "honeypot_cores": data["cores"],
+            "honeypot_memory": data["memory"],
+            "honeypot_disk_gb": data["disk_gb"],
+            "honeypot_internet": data["internet"],
+            "honeypot_ports": ports_list(data["ports"]),
+            "honeypot_cap_mbit": data["cap"],
+            "honeypot_logs_reuse": reuse,
+            "honeypot_segment_want": segment,
+        },
+        out_var="honeypot_out",
+        timeout=HONEYPOT_TIMEOUT,
+    )
+    if not ok:
+        return False, result
+    data = _segment_result(
+        result,
+        ("name", "module", "segment", "bridge", "network", "address", "mac", "state"),
+        "honeypot",
+    )
+    if data["module"] != module or (name and data["name"] != name):
+        raise RuntimeError("the honeypot playbook answered for another honeypot")
+    if segment and data["segment"] != segment:
+        raise RuntimeError("the honeypot playbook used another segment")
+    data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+    for field in ("module_version", "build"):
+        data[field] = (
+            _segment_result(result, (field,), "honeypot")[field] if result.get(field) else ""
+        )
+    health = result.get("health")
+    if not isinstance(health, dict):
+        raise RuntimeError("the honeypot playbook gave no valid health")
+    data["health"] = {k: _small_int(health, k, "honeypot", 0, 65535) for k in ("open", "banners")}
+    logs = result.get("logs")
+    if not isinstance(logs, str) or not HONEYPOT_LOG_FOLDER.match(logs):
+        raise RuntimeError("the honeypot playbook gave no valid logs")
+    if reuse and logs != reuse:
+        raise RuntimeError("the honeypot playbook didn't carry on in its kept logs")
+    data["logs"] = logs
+    data["logs_reused"] = bool(reuse)
+    data["internet"] = result.get("internet") is True
+    data["cap"] = _small_int(result, "cap", "honeypot", *CAP_MBIT)
+    for field, (low, high) in (("cores", CORES), ("memory", MEMORY_MB), ("disk_gb", DISK_GB)):
+        data[field] = _small_int(result, field, "honeypot", max(low, 1), high)
+    data["backup"] = _backup_volid(result, "backup")
+    data["backup_bytes"] = _small_int(result, "backup_bytes", "honeypot", 0, 2**50)
+    return (
+        True,
+        f"Honeypot {data['name']} created on {data['segment']} ({data['address']}), "
+        f"built and checked: {data['health']['banners']} banners; clean backup made"
+        + ("; carrying on in its kept logs" if reuse else "")
+        + ". It is stopped.",
+        data,
+    )
+
+
+def _honeypot_delete(segment, logs):
+    ok, result = _core_playbook(
+        "honeypot.yml",
+        {"honeypot_action": "delete", "honeypot_segment": segment, "honeypot_logs": logs},
+        out_var="honeypot_out",
+    )
+    if not ok:
+        return False, result
+    if result.get("segment") != segment:
+        return False, "The honeypot playbook answered for another segment."
+    deleted = result.get("deleted") is True
+    removed = result.get("segment_removed") is True
+    data = {"segment": segment, "deleted": deleted, "segment_removed": removed}
+    logs_done = result.get("logs", "none")
+    if logs_done not in ("none", "kept", "deleted"):
+        raise RuntimeError("the honeypot playbook gave no valid logs")
+    data["logs"] = logs_done
+    folder = result.get("logs_folder") or ""
+    if folder and not (isinstance(folder, str) and HONEYPOT_LOG_FOLDER.match(folder)):
+        raise RuntimeError("the honeypot playbook gave no valid logs_folder")
+    data["logs_folder"] = folder
+    data["backups_deleted"] = _small_int(result, "backups_deleted", "honeypot", 0, 1000)
+    data["backups_left"] = _small_int(result, "backups_left", "honeypot", 0, 1000)
+    if deleted:
+        data["vmid"] = _small_int(result, "vmid", "honeypot", 100, 999999999)
+        name = result.get("name") or ""
+        data["name"] = _segment_result(result, ("name",), "honeypot")["name"] if name else ""
+    if not deleted and not removed:
+        return True, f"No honeypot and no segment {segment}: nothing to do.", data
+    what = (
+        f"Honeypot {data.get('name') or data.get('vmid')} deleted"
+        if deleted
+        else "No honeypot there"
+    )
+    rest = f"; segment {segment} removed, its bridge kept as a spare." if removed else "."
+    if logs_done != "none":
+        rest += f" Its logs were {logs_done}."
+    if data["backups_left"]:
+        rest += (
+            f" {data['backups_left']} of its clean backups couldn't be deleted:"
+            " delete them in Proxmox (the backup storage's Backups list)."
+        )
+    return True, what + rest, data
+
+
+def action_logs_retention(data):
+    folder, days, size = data["folder"], data["days"], data["bytes"]
+    try:
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {
+                "honeypot_action": "logs_retention",
+                "honeypot_logs_folder": folder,
+                "honeypot_logs_days": days,
+                "honeypot_logs_bytes": size,
+            },
+            out_var="honeypot_out",
+        )
+    except RuntimeError as e:
+        return False, f"The retention of {folder} couldn't be changed: {e}."
+    if not ok:
+        return False, result
+    if result.get("folder") != folder:
+        return False, "The honeypot playbook answered for another folder."
+    if result.get("days") != days or result.get("bytes") != size:
+        return False, "The honeypot playbook gave back another retention."
+    data = {"folder": folder, "days": days, "bytes": size}
+    return True, f"Logs {folder}: kept {days} days or up to {size // 2**20:,} MiB.", data
+
+
+def action_logs_delete(data):
+    folder = data["folder"]
+    try:
+        ok, result = _core_playbook(
+            "honeypot.yml",
+            {"honeypot_action": "logs_delete", "honeypot_logs_folder": folder},
+            out_var="honeypot_out",
+        )
+    except RuntimeError as e:
+        return False, f"The logs {folder} couldn't be deleted: {e}."
+    if not ok:
+        return False, result
+    if result.get("folder") != folder:
+        return False, "The honeypot playbook answered for another folder."
+    deleted = result.get("deleted") is True
+    data = {"folder": folder, "deleted": deleted}
+    if not deleted:
+        return True, f"No log folder {folder}: nothing to do.", data
+    return True, f"Logs {folder} deleted.", data
+
+
+def action_resolver_upstream(data):
+    try:
+        servers = _dns_servers(data["servers"])
+        ok, result = _core_playbook(
+            "resolver.yml",
+            {"resolver_action": "upstream", "resolver_servers": servers},
+            out_var="resolver_out",
+            timeout=UPSTREAM_TIMEOUT,
+        )
+    except RuntimeError as e:
+        return False, f"The resolver's upstream couldn't be changed: {e}."
+    if not ok:
+        return False, result
+    if result.get("servers") != servers:
+        return False, "The resolver playbook gave back another upstream."
+    what = f"asks {', '.join(servers)}" if servers else "looks names up itself"
+    return True, f"The DNS resolver now {what}.", {"servers": servers}
+
+
+@contextlib.contextmanager
+def _login_lock():
+    """One login_sync at a time (the watcher, the timer and the Midway may overlap)."""
+    import fcntl
+
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(STATE_DIR, LOGIN_LOCK), os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+LOGIN_TARGETS = ("firewall", "gatekeeper")
+
+
+def action_login_sync(_data):
+    try:
+        with _login_lock():
+            ok, result = _core_playbook(
+                "login.yml", {"login_action": "sync"}, out_var="login_out", timeout=LOGIN_TIMEOUT
+            )
+    except RuntimeError as e:
+        return False, f"The password couldn't be passed on: {e}."
+    if not ok:
+        return False, result
+    refused = result.get("refused")
+    targets = result.get("targets")
+    if not isinstance(refused, str) or not isinstance(targets, dict):
+        return False, "The login playbook gave back something else."
+    data = {"refused": refused[:300], "targets": {}}
+    for key, t in targets.items():
+        if key not in LOGIN_TARGETS or not isinstance(t, dict):
+            return False, "The login playbook named a device it doesn't know."
+        data["targets"][key] = {
+            "pending": t.get("pending") is True,
+            "detail": str(t.get("detail", ""))[:200],
+            "error": mask(str(t.get("error", "")))[:300],
+        }
+    if refused:
+        return False, f"The password wasn't passed on: {data['refused']}.", data
+    waiting = sorted(k for k, t in data["targets"].items() if t["pending"])
+    if not data["targets"]:
+        return True, "No firewall to pass the password on to.", data
+    if waiting:
+        return True, f"The password waits for: {', '.join(waiting)} (tried again later).", data
+    return True, "The password is in step on every firewall.", data
+
+
+def _operator():
+    """The operator's name, as Stage 2 kept it in core.json."""
+    try:
+        fd = os.open(FIREWALL_CORE_FILE, os.O_RDONLY | NOFOLLOW)
+        with os.fdopen(fd) as f:
+            core = json.load(f)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"can't read {FIREWALL_CORE_FILE}: {e}") from e
+    name = core.get("operator") if isinstance(core, dict) else None
+    if not isinstance(name, str) or not Name.PATTERN.match(name):
+        raise RuntimeError(f"{FIREWALL_CORE_FILE} names no operator; {RUN_FIREWALL}")
+    return name
+
+
+def _shadow_hash(user):
+    """The user's password hash ("" if none or no such user)."""
+    with open(SHADOW_FILE, encoding="utf-8") as f:
+        for line in f:
+            fields = line.rstrip("\n").split(":")
+            if fields[0] == user and len(fields) > 1:
+                return fields[1]
+    return ""
+
+
+def _hash_kind(value):
+    if not value or value[:1] in ("!", "*"):
+        return "locked" if value else "none"
+    return HASH_KINDS.get(value[:3], "another kind")
+
+
+def action_password_change(data):
+    _limit_login_checks()
+    try:
+        operator = _operator()
+    except RuntimeError as e:
+        return False, f"The password can't be changed yet: {e}."
+    if data["user"] != operator:
+        return False, f"Only {operator}'s password can be changed here."
+    if not pam_check(operator, data["current"]):
+        return False, "The current password is wrong.", {"wrong": True}
+    if data["new"] == data["current"]:
+        return False, "The new password is the same as the current one.", {"wrong": False}
+    proc = subprocess.run(  # noqa: S603 (fixed program; the password on stdin)
+        [CHPASSWD],
+        input=f"{operator}:{data['new']}\n",
+        capture_output=True,
+        text=True,
+        timeout=PASSWORD_TIMEOUT,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
+        check=False,
+    )
+    if proc.returncode != 0:
+        why = proc.stderr.replace(data["new"], "***").replace(data["current"], "***")
+        return False, f"chpasswd failed ({proc.returncode}): {mask(why.strip())[:200]}"
+    kind = _hash_kind(_shadow_hash(operator))
+    if kind not in ("SHA-256", "SHA-512"):
+        return (
+            True,
+            f"The password is changed, but its hash is {kind}, which the firewalls can't "
+            "take; set it again with passwd once Stage 2 has run.",
+            {"wrong": False, "hash": kind},
+        )
+    return (
+        True,
+        "The password is changed; the firewalls get it within a minute.",
+        {"wrong": False, "hash": kind},
+    )
+
+
+def _login_running():
+    """True while a login_sync holds its lock."""
+    import fcntl
+
+    try:
+        fd = os.open(os.path.join(STATE_DIR, LOGIN_LOCK), os.O_RDONLY | NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return False
+
+
+def action_login_status(_data):
+    data = {"operator": "", "refused": "", "running": _login_running(), "targets": {}}
+    try:
+        fd = os.open(LOGIN_FILE, os.O_RDONLY | NOFOLLOW)
+        with os.fdopen(fd) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        return True, "No password passed on yet.", data
+    except (OSError, ValueError) as e:
+        return False, f"Can't read {LOGIN_FILE}: {e}."
+    if not isinstance(state, dict) or not isinstance(state.get("targets"), dict):
+        return False, f"{LOGIN_FILE} holds something else."
+    operator = state.get("operator")
+    if isinstance(operator, str) and Name.PATTERN.match(operator):
+        data["operator"] = operator
+    data["refused"] = str(state.get("refused") or "")[:300]
+    now = _shadow_hash(data["operator"]) if data["operator"] else ""
+    fingerprint = hashlib.sha256(now.encode()).hexdigest() if now else None
+    for key in LOGIN_TARGETS:
+        t = state["targets"].get(key)
+        if not isinstance(t, dict):
+            continue
+        data["targets"][key] = {
+            "in_step": fingerprint is not None and t.get("sent") == fingerprint,
+            "pending": t.get("pending") is True,
+            "error": mask(str(t.get("error") or ""))[:300],
+            "detail": str(t.get("detail") or "")[:200],
+            "time": str(t.get("time") or "")[:32],
+        }
+    behind = sorted(k for k, t in data["targets"].items() if not t["in_step"])
+    message = f"Not in step yet: {', '.join(behind)}." if behind else "In step."
+    return True, message, data
+
+
+def _dns_servers(text):
+    """The servers as a list: public IPv4 addresses only, as the resolver
+    never reaches private or internal ones (the bogon block)."""
+    servers = []
+    for part in text.split(",") if text else []:
+        try:
+            address = ipaddress.IPv4Address(part)
+        except ValueError:
+            raise RuntimeError(f"{part} is not an IPv4 address") from None
+        if not address.is_global or address.is_multicast:
+            raise RuntimeError(f"{part} is not a public address")
+        servers.append(str(address))
+    if len(servers) > 4 or len(set(servers)) != len(servers):
+        raise RuntimeError("give up to 4 different servers")
+    return servers
+
+
+# ------------------------------------------------------------ uploaded modules
+
+
+def action_module_add(data):
+    path = os.path.join(UPLOADS_DIR, data["upload"])
+    try:
+        return _module_add(path)
+    except RuntimeError as e:
+        return False, f"The module couldn't be added: {e}."
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def _module_add(path):
+    with tempfile.TemporaryFile() as tar:
+        progress(1, 3, "Unpacking the package")
+        with _open_package(path) as package:
+            _unpack(package, tar)
+        # Next to the modules, so moving it in place is one rename. The name
+        # isn't a module's, so nobody takes it for one.
+        work = tempfile.mkdtemp(prefix=".new-", dir=HONEYPOT_MODULES_DIR)
+        try:
+            return _module_install(tar, work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def _module_install(tar, work, expect=None):
+    """Check the unpacked module and move it in place. expect: the catalogue's
+    (name, version) for a module fetched from it; None for an upload."""
+    unpacked, new = os.path.join(work, "unpacked"), os.path.join(work, "module")
+    os.mkdir(unpacked, 0o755)
+    tar.seek(0)
+    _write_files(tar, unpacked)
+    os.rename(_module_root(unpacked), new)
+    os.chmod(new, 0o755)  # noqa: S103 (modules are readable by all)
+    progress(2, 3, "Checking the module")
+    manifest = _read_manifest(os.path.join(new, "manifest.yml"))
+    name = manifest["name"]
+    if expect is not None and (name, str(manifest.get("version", ""))) != expect:
+        raise RuntimeError(
+            f"its manifest says {name} {_plain(manifest.get('version', ''), 30)}, the"
+            f" catalogue {expect[0]} {expect[1]}"
+        )
+    if not os.path.isfile(os.path.join(new, "tasks", "build.yml")):
+        raise RuntimeError("it has no tasks/build.yml")
+    target = os.path.join(HONEYPOT_MODULES_DIR, name)
+    replaced = os.path.lexists(target)
+    if replaced and not _is_uploaded(target):
+        raise RuntimeError(f"{name} is a built-in module and can't be replaced")
+    used_by = _module_check(name, new)
+    if used_by:
+        raise RuntimeError(f"{name} is in use by {used_by}; delete that honeypot first")
+    progress(3, 3, "Adding the module")
+    mark = os.path.join(new, UPLOADED_MARK)
+    with open(mark, "w", encoding="utf-8") as f:
+        json.dump({"uploaded": int(time.time()), **({"catalogue": expect[1]} if expect else {})}, f)
+    os.chmod(mark, 0o644)
+    old = os.path.join(work, "old")
+    if replaced:
+        os.rename(target, old)
+    try:
+        os.rename(new, target)
+    except OSError as e:
+        if replaced:
+            os.rename(old, target)
+        raise RuntimeError(f"it couldn't be moved in place ({e.strerror})") from e
+    data = {
+        "module": name,
+        "title": _plain(manifest.get("title") or name, 60),
+        "version": _plain(manifest.get("version") or "", 30),
+        "replaced": replaced,
+    }
+    what = "replaced" if replaced else "added"
+    if expect is not None:
+        what += " from the catalogue"
+    return (
+        True,
+        f"Module {data['title']} {what}. It is in the honeypots list, ready to install.",
+        data,
+    )
+
+
+def _open_package(path):
+    """The upload, opened without following links: a regular file, not too big."""
+    flags = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        raise RuntimeError("the uploaded package is gone; upload it again") from e
+    package = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_PACKAGE:
+        package.close()
+        raise RuntimeError(f"a package must be a file of up to {MAX_PACKAGE // 2**20} MB")
+    return package
+
+
+def _unpack(package, out):
+    """Turn the package into a plain tar in out, as UNPACK_USER."""
+    who = {}
+    if UNPACK_USER is not None:
+        who = {"user": UNPACK_USER, "group": UNPACK_USER, "extra_groups": []}
+    try:
+        proc = subprocess.Popen(  # noqa: S603 (fixed program; the package is its input)
+            UNPACK,
+            stdin=package,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"},
+            start_new_session=True,
+            **who,
+        )
+    except (OSError, KeyError) as e:
+        raise RuntimeError(
+            "packages can't be unpacked here; run the base section again (sudo funhau5-setup base)"
+        ) from e
+    timer = _Timer(proc, time.monotonic() + UNPACK_TIMEOUT)
+    size = 0
+    # Headers and padding: up to a few KB per file.
+    limit = MAX_UNPACKED + MAX_FILES * 8192
+    try:
+        while chunk := proc.stdout.read(65536):
+            size += len(chunk)
+            if size > limit:
+                proc.kill()
+                break
+            out.write(chunk)
+        proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+    if size > limit:
+        raise RuntimeError(f"it unpacks to more than {MAX_UNPACKED // 2**20} MB")
+    if timer.fired:
+        raise RuntimeError("unpacking it took too long")
+    if proc.returncode != 0:
+        raise RuntimeError("it can't be unpacked (damaged, password-protected or another format)")
+
+
+def _write_files(tar, folder):
+    """Write the tar's files under folder: plain files and folders only."""
+    count = total = 0
+    try:
+        with tarfile.open(fileobj=tar, mode="r:") as members:
+            for member in members:
+                name = member.name.removeprefix("./").rstrip("/")
+                if name in ("", "."):
+                    continue
+                parts = name.split("/")
+                if any(p in CLUTTER or p.startswith("._") for p in parts):
+                    continue
+                shown = _plain(name, 80)
+                if len(parts) > 12 or not all(
+                    PATH_PART.fullmatch(p) and p not in (".", "..") for p in parts
+                ):
+                    raise RuntimeError(f"it holds a name that isn't allowed: {shown}")
+                if not member.isdir() and not member.isreg():
+                    raise RuntimeError(f"it holds a link or a special file: {shown}")
+                count += 1
+                total += member.size
+                if count > MAX_FILES or total > MAX_UNPACKED:
+                    raise RuntimeError(
+                        f"it holds more than {MAX_FILES} files or {MAX_UNPACKED // 2**20} MB"
+                    )
+                path = os.path.join(folder, *parts)
+                if member.isdir():
+                    _make_folders(folder, parts)
+                    continue
+                _make_folders(folder, parts[:-1])
+                with members.extractfile(member) as source, open(path, "xb") as target:
+                    shutil.copyfileobj(source, target)
+                os.chmod(path, 0o644)
+    except tarfile.TarError as e:
+        raise RuntimeError("it can't be unpacked (damaged)") from e
+    except OSError as e:
+        raise RuntimeError(f"it holds the same name twice, or the disk is full ({e})") from e
+
+
+def _make_folders(folder, parts):
+    for part in parts:
+        folder = os.path.join(folder, part)
+        if not os.path.isdir(folder):
+            os.mkdir(folder)
+            os.chmod(folder, 0o755)  # noqa: S103 (modules are readable by all)
+
+
+def _module_root(folder):
+    """Where the manifest is: at the top, or in the package's one folder."""
+    if os.path.isfile(os.path.join(folder, "manifest.yml")):
+        return folder
+    inside = os.listdir(folder)
+    if len(inside) == 1 and os.path.isfile(os.path.join(folder, inside[0], "manifest.yml")):
+        return os.path.join(folder, inside[0])
+    raise RuntimeError("it must hold one module folder with a manifest.yml in it")
+
+
+def _read_manifest(path):
+    """The manifest, safe to hand to the core's playbooks."""
+    import yaml
+
+    with open(path, "rb") as f:
+        raw = f.read(MAX_MANIFEST + 1)
+    if len(raw) > MAX_MANIFEST:
+        raise RuntimeError(f"its manifest is over {MAX_MANIFEST // 1024} KB")
+    try:
+        manifest = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError, ValueError, RecursionError) as e:
+        raise RuntimeError("its manifest isn't valid YAML") from e
+    if not isinstance(manifest, dict):
+        raise RuntimeError("its manifest isn't a list of fields")
+    _no_templates(manifest)
+    if manifest.get("kind") != "honeypot":
+        raise RuntimeError("its manifest isn't a honeypot module's (kind: honeypot)")
+    name = manifest.get("name")
+    if not isinstance(name, str) or not HoneypotModule.PATTERN.fullmatch(name):
+        raise RuntimeError("its name must be honeypot_ and lower-case letters, digits or _")
+    return manifest
+
+
+def _no_templates(manifest):
+    """Refuse Jinja anywhere in it. The core reads manifests with Ansible as
+    root, which would run a template; module code only ever runs as rigger."""
+    todo, seen = [manifest], 0
+    while todo:
+        value = todo.pop()
+        seen += 1
+        if seen > 20000:
+            raise RuntimeError("its manifest is too complex")
+        if isinstance(value, dict):
+            todo += [*value.keys(), *value.values()]
+        elif isinstance(value, (list, tuple, set)):
+            todo += value
+        elif isinstance(value, str) and any(mark in value for mark in ("{{", "{%", "{#")):
+            raise RuntimeError("its manifest can't hold templates ({{, {% or {#)")
+
+
+def _is_uploaded(folder):
+    return os.path.isfile(os.path.join(folder, UPLOADED_MARK))
+
+
+def _module_check(name, folder=""):
+    """The core's check of a new module's manifest (folder), and which
+    honeypots are made from the module: their names, or ""."""
+    ok, result = _core_playbook(
+        "honeypot.yml",
+        {
+            "honeypot_action": "module_check",
+            "honeypot_module": name,
+            "honeypot_module_dir": folder,
+        },
+        out_var="honeypot_out",
+        timeout=MODULE_CHECK_TIMEOUT,
+    )
+    if not ok:
+        raise RuntimeError(result.rstrip("."))
+    used_by = result.get("used_by")
+    if result.get("module") != name or not isinstance(used_by, list):
+        raise RuntimeError("the honeypot playbook gave no valid answer")
+    return _plain(", ".join(str(n) for n in used_by), 200)
+
+
+def _plain(value, limit):
+    return re.sub(r"[^ -~]", "?", str(value))[:limit]
+
+
+def action_module_remove(data):
+    return _module_remove(data["module"])
+
+
+def _module_remove(name):
+    target = os.path.join(HONEYPOT_MODULES_DIR, name)
+    if not os.path.lexists(target):
+        return True, f"No module {name}: nothing to do.", {"module": name, "removed": False}
+    try:
+        if not _is_uploaded(target):
+            raise RuntimeError("it is built in")
+        progress(1, 2, "Looking for honeypots made from it")
+        used_by = _module_check(name)
+        if used_by:
+            raise RuntimeError(f"it is in use by {used_by}; delete that honeypot first")
+        progress(2, 2, "Removing the module")
+        # Out of the way in one step, then deleted.
+        work = tempfile.mkdtemp(prefix=".old-", dir=HONEYPOT_MODULES_DIR)
+        os.rename(target, os.path.join(work, "module"))
+        shutil.rmtree(work)
+    except (RuntimeError, OSError) as e:
+        return False, f"The module {name} couldn't be removed: {e}."
+    return True, f"Module {name} removed.", {"module": name, "removed": True}
+
+
+# ------------------------------------------------------------ the core's playbooks
+
+
+def _core_playbook(playbook, extra, out_var="segment_out", timeout=CORE_TIMEOUT):
+    """Run one of the core's playbooks as root: (True, its result.json) or (False, why not).
+
+    out_var names the variable that tells the playbook where to leave result.json.
+
+    Every task it starts is passed on as a log event; the module's own runs
+    and Ansible's log go to CORE_LOG.
+    """
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="core.", dir=STATE_DIR) as work:
+        out = os.path.join(work, "out")
+        os.mkdir(out, 0o700)
+        fd = os.open(os.path.join(work, "vars.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({**extra, out_var: out, "funhau5_log": CORE_LOG}, f)
+        env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "LC_ALL": "C.UTF-8",
+            "HOME": "/root",
+            "ANSIBLE_CONFIG": os.path.join(CORE_DIR, "ansible.cfg"),
+            "ANSIBLE_LOG_PATH": CORE_LOG,
+            "ANSIBLE_NOCOLOR": "1",
+        }
+        proc = subprocess.Popen(  # noqa: S603 (fixed program, checked arguments)
+            [
+                ANSIBLE_PLAYBOOK,
+                os.path.join(CORE_DIR, playbook),
+                "-e",
+                "@" + os.path.join(work, "vars.json"),
+            ],
+            cwd=CORE_DIR,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        lines = []
+        deadline = time.monotonic() + timeout
+        timer = _Timer(proc, deadline)
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                del lines[:-200]
+                task = re.match(r"^TASK \[(.{1,300})\]", line)
+                if task:
+                    emit("log", message=task.group(1))
+            proc.wait()
+        finally:
+            timer.cancel()
+        if timer.fired:
+            stopped = f"no end within {timeout} s, stopped"
+            fail_detail(playbook, [*lines[-FAIL_LINES + 1 :], stopped])
+            return False, f"The core's {playbook} took over {timeout} s and was stopped."
+        if proc.returncode != 0:
+            text = "".join(lines)
+            fail_detail(playbook, lines)
+            why = _failure(text).rstrip(".")
+            return False, why + "." if why else f"The core's {playbook} failed; see {CORE_LOG}."
+        try:
+            fd = os.open(os.path.join(out, "result.json"), os.O_RDONLY | NOFOLLOW)
+            with os.fdopen(fd) as f:
+                result = json.load(f)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"the core's {playbook} left no result: {e}") from e
+    if not isinstance(result, dict):
+        raise RuntimeError(f"the core's {playbook} left an invalid result")
+    return True, result
+
+
+class _Timer:
+    """Stop a run (and everything it started) at the deadline."""
+
+    def __init__(self, proc, deadline):
+        import threading
+
+        self.fired = False
+        self._proc = proc
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self):
+        import threading
+
+        self.fired = True
+        self._signal(signal.SIGTERM)
+        later = threading.Timer(10, self._signal, (signal.SIGKILL,))
+        later.daemon = True
+        later.start()
+
+    def _signal(self, sig):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self._proc.pid, sig)
+
+    def cancel(self):
+        self._timer.cancel()
+
+
+# honeypot_create's input (honeypot_rebuild's too).
+# ------------------------------------------------------------ exports
+
+
+class Install:
+    """The install name (observer.install, the syslog HOSTNAME)."""
+
+    PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+
+    def check(self, name, value):
+        if not isinstance(value, str) or not self.PATTERN.match(value):
+            raise Refused(f"{name} must be letters, digits, '.', '_' or '-' (at most 63)")
+        return value
+
+
+def _flag(where, value):
+    if type(value) is not bool:
+        raise Refused(f"{where} must be true or false")
+    return value
+
+
+def _export_host(where, value):
+    """A log server's address: an IP address or a host name, never one of
+    Funhau5's own ranges, loopback, link-local or multicast."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 253:
+        raise Refused(f"{where} must be an address or a host name")
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        labels = value.rstrip(".").split(".")
+        label = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+        if not all(label.match(part) for part in labels) or labels[-1].isdigit():
+            raise Refused(f"{where} must be an address or a host name") from None
+        return value
+    own = [ipaddress.ip_network(n) for n in INTERNAL]
+    if (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or any(address in n for n in own if n.version == address.version)
+    ):
+        raise Refused(f"{where} can't be {value} (Funhau5's own, or not a host)")
+    return str(address)
+
+
+CA_BLOCK = re.compile(
+    r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]{16,16384}-----END CERTIFICATE-----\r?\n?"
+)
+
+
+def _export_ca(where, value):
+    """A CA to trust: PEM certificates only, or "" (the system's own)."""
+    if not isinstance(value, str) or len(value) > MAX_CA:
+        raise Refused(f"{where} must be PEM certificates")
+    text = value.strip()
+    if text and not re.fullmatch(f"(?:{CA_BLOCK.pattern}\\s*)+", text + "\n"):
+        raise Refused(f"{where} must be PEM certificates (BEGIN CERTIFICATE)")
+    return text + "\n" if text else ""
+
+
+def _check_syslog(where, settings):
+    """The syslog type's settings (RFC 5424; TCP, UDP or TLS over TCP)."""
+    want = {"host", "port", "transport", "tls", "verify", "ca"}
+    if not isinstance(settings, dict) or set(settings) != want:
+        raise Refused(f"{where} must have exactly: {', '.join(sorted(want))}")
+    out = {
+        "host": _export_host(f"{where}.host", settings["host"]),
+        "port": Int(1, 65535).check(f"{where}.port", settings["port"]),
+        "transport": Choice("tcp", "udp").check(f"{where}.transport", settings["transport"]),
+        "tls": _flag(f"{where}.tls", settings["tls"]),
+        "verify": _flag(f"{where}.verify", settings["verify"]),
+        "ca": _export_ca(f"{where}.ca", settings["ca"]),
+    }
+    if out["tls"] and out["transport"] != "tcp":
+        raise Refused(f"{where}: TLS needs TCP")
+    return out
+
+
+def _syslog_output(server, settings, install, max_event):
+    """Fluent Bit's syslog output for one server (the contract's mapping)."""
+    out = {
+        "name": "syslog",
+        "alias": f"s{server['id']}",
+        "match": f"s{server['id']}.*",
+        "host": settings["host"],
+        "port": settings["port"],
+        "mode": "tls" if settings["tls"] else settings["transport"],
+        "syslog_format": "rfc5424",
+        "syslog_maxsize": max_event + 512,
+        "syslog_message_key": "log",
+        "syslog_hostname_preset": install,
+        "syslog_appname_preset": "funhau5",
+        "syslog_msgid_key": "msgid",
+        "syslog_facility_preset": 16,
+        "syslog_severity_preset": 6,
+        "retry_limit": "no_limits",
+        "net.connect_timeout": 10,
+    }
+    if settings["transport"] == "tcp":
+        out["syslog_framing"] = "octet_counting"
+    if settings["tls"]:
+        out["tls.verify"] = "on" if settings["verify"] else "off"
+        out["tls.verify_hostname"] = "on" if settings["verify"] else "off"
+        out["tls.vhost"] = settings["host"]
+        if settings["ca"]:
+            out["tls.ca_file"] = f"{EXPORTS_CONF_DIR}/ca-s{server['id']}.pem"
+    return out
+
+
+# Each log server type: its settings' check and Fluent Bit's output. A new
+# type (HTTPS, Splunk HEC, ...) is one entry here and its page in the Midway.
+SERVER_TYPES = {"syslog": (_check_syslog, _syslog_output)}
+
+
+class LogServers:
+    """The log servers, each with its type's own settings."""
+
+    def check(self, name, value):
+        if not isinstance(value, list) or len(value) > MAX_SERVERS:
+            raise Refused(f"{name} must be a list of up to {MAX_SERVERS} log servers")
+        out, ids = [], set()
+        want = {"id", "name", "type", "on", "settings", "sources"}
+        for i, server in enumerate(value):
+            where = f"{name}[{i}]"
+            if not isinstance(server, dict) or set(server) != want:
+                raise Refused(f"{where} must have exactly: {', '.join(sorted(want))}")
+            sid = Int(1, 999).check(f"{where}.id", server["id"])
+            if sid in ids:
+                raise Refused(f"{where}.id is used twice")
+            ids.add(sid)
+            title = server["name"]
+            if not isinstance(title, str) or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,39}", title
+            ):
+                raise Refused(
+                    f"{where}.name must be letters, digits, space or . _ ( ) - (at most 40)"
+                )
+            kind = Choice(*SERVER_TYPES).check(f"{where}.type", server["type"])
+            sources = server["sources"]
+            if not isinstance(sources, list) or len(sources) > 101:
+                raise Refused(f"{where}.sources must be a list")
+            for source in sources:
+                if not isinstance(source, str) or not re.fullmatch(r"hp[0-9]{2}|dns|fw", source):
+                    raise Refused(f"{where}.sources: hp01 to hp99, dns or fw")
+            out.append(
+                {
+                    "id": sid,
+                    "name": title,
+                    "type": kind,
+                    "on": _flag(f"{where}.on", server["on"]),
+                    "settings": SERVER_TYPES[kind][0](f"{where}.settings", server["settings"]),
+                    "sources": sorted(set(sources)),
+                }
+            )
+        return out
+
+    def shown(self, value):
+        """For the log: no certificates."""
+        return [
+            {k: v for k, v in s.items() if k != "settings"}
+            | {"settings": {k: v for k, v in s["settings"].items() if k != "ca"}}
+            for s in value
+        ]
+
+
+def _live_sources(root=None):
+    """The live log folders by source (hp01, dns, fw): {source: folder}."""
+    root = root or LOGS_ROOT
+    found = {}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for folder in names:
+        if not SOURCE_FOLDER.match(folder):
+            continue
+        try:
+            with open(os.path.join(root, folder, "owner.json"), encoding="utf-8") as f:
+                owner = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(owner, dict) and owner.get("state") == "live":
+            found[folder.split("-", 1)[0]] = folder
+    return found
+
+
+def _write_file(path, text, mode=0o644, group=None):
+    """A file written in one step, root-owned (group: a group's name)."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp.", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if group is not None:
+            _chgrp(tmp, group)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _chgrp(target, group):
+    """root-owned, in a group (target: a path or an open file)."""
+    import grp
+
+    gid = grp.getgrnam(group).gr_gid
+    if isinstance(target, int):
+        os.fchown(target, 0, gid)
+    else:
+        os.chown(target, 0, gid)
+
+
+def _remove_file(path):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+
+
+KINDS = {"hp": "honeypot", "dns": "resolver", "fw": "firewall"}
+
+
+def fluent_bit_config(servers, sources, install, max_event):
+    """Fluent Bit's config (JSON, which its YAML reader takes) for the
+    servers that are on. sources: {source: live folder}."""
+    inputs, filters, outputs = [], [], []
+    tail = {
+        "name": "tail",
+        "read_from_head": True,
+        "refresh_interval": 10,
+        "buffer_chunk_size": "64k",
+        "buffer_max_size": "128k",
+        "skip_long_lines": "on",
+        "parser": "funhau5_time",
+        # Held in memory: past the limit (a server down) reading pauses, and
+        # the backlog waits in the events files (the export cache), not in
+        # Fluent Bit (T-066.6). A restart mid-outage loses at most this much.
+        "storage.type": "memory",
+        "mem_buf_limit": "4M",
+    }
+    for server in servers:
+        if not server["on"]:
+            continue
+        sid = server["id"]
+        paths = {}
+        for source in server["sources"]:
+            folder = sources.get(source)
+            if folder:
+                kind = KINDS[re.sub(r"[0-9]", "", source)]
+                paths.setdefault(kind, []).append(f"{LOGS_ROOT}/{folder}/export/events-*.jsonl")
+        paths["test"] = [f"{EXPORTS_DIR}/test/s{sid}.jsonl"]
+        for kind, globs in sorted(paths.items()):
+            tag = f"s{sid}.{kind}"
+            inputs.append(
+                {
+                    **tail,
+                    "tag": tag,
+                    "path": ",".join(globs),
+                    "db": f"{EXPORTS_DIR}/db/s{sid}-{kind}.db",
+                }
+            )
+            filters.append({"name": "modify", "match": tag, "add": f"msgid {kind}"})
+        outputs.append(
+            SERVER_TYPES[server["type"]][1](server, server["settings"], install, max_event)
+        )
+    return {
+        "service": {
+            "flush": 1,
+            "log_level": "info",
+            "http_server": "on",
+            "http_listen": "127.0.0.1",
+            "http_port": 2020,
+            "scheduler.cap": 60,
+        },
+        "parsers": [
+            {
+                # Only the event's time, from the start of the line; the rest
+                # goes out as it is (key "log").
+                "name": "funhau5_time",
+                "format": "regex",
+                "regex": r'^(?<log>\{"@timestamp":"(?<time>[0-9T:.-]{23}Z)".*)$',
+                "time_key": "time",
+                "time_format": "%Y-%m-%dT%H:%M:%S.%LZ",
+                "time_keep": "off",
+            }
+        ],
+        "pipeline": {"inputs": inputs, "filters": filters, "outputs": outputs},
+    }
+
+
+def _systemctl(*args):
+    proc = subprocess.run(  # noqa: S603 (fixed program, fixed arguments)
+        ["/usr/bin/systemctl", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=EXPORTS_TIMEOUT,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"systemctl {' '.join(args)}: {(proc.stderr or proc.stdout).strip()[-300:]}"
+        )
+
+
+def _dry_run(path):
+    """Fluent Bit's own check of a config, before it replaces the live one."""
+    proc = subprocess.run(  # noqa: S603 (fixed program, our own file)
+        [FLUENT_BIT, "--dry-run", "-c", path],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=EXPORTS_TIMEOUT,
+        check=False,
+    )
+    if proc.returncode != 0:
+        lines = (proc.stderr + proc.stdout).strip().splitlines()[-5:]
+        raise RuntimeError("Fluent Bit refused its config: " + " / ".join(lines)[-400:])
+
+
+def _version():
+    try:
+        with open(VERSION_FILE, encoding="utf-8") as f:
+            text = f.read(65).strip()
+    except OSError:
+        return "unknown"
+    return text if re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", text) else "unknown"
+
+
+def action_exports_apply(data):
+    servers, install, max_event = data["servers"], data["install"], data["max_event"]
+    on = [s for s in servers if s["on"]]
+    sources = _live_sources()
+    wanted = {source for s in on for source in s["sources"]}
+    try:
+        progress(1, 3, "Writing the export settings")
+        conf = os.path.join(EXPORTS_CONF_DIR, "fluent-bit.yaml")
+        if on:
+            for server in on:
+                ca = server["settings"].get("ca", "")
+                path = f"{EXPORTS_CONF_DIR}/ca-s{server['id']}.pem"
+                if ca:
+                    _write_file(path, ca, 0o640, EXPORTS_USER)
+                else:
+                    _remove_file(path)
+            config = fluent_bit_config(servers, sources, install, max_event)
+            fd, tmp = tempfile.mkstemp(prefix=".check.", suffix=".yaml", dir=EXPORTS_CONF_DIR)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=1)
+                _dry_run(tmp)
+            finally:
+                _remove_file(tmp)
+            _write_file(conf, json.dumps(config, indent=1) + "\n", 0o640, EXPORTS_USER)
+            settings = {"install": install, "version": _version(), "max_event": max_event}
+            _write_file(EXPORTS_SETTINGS, json.dumps(settings) + "\n", 0o640, PARSE_USER)
+        else:
+            _remove_file(EXPORTS_SETTINGS)
+        progress(2, 3, "Telling each log folder whether it is exported")
+        for source, folder in sources.items():
+            _write_file(
+                os.path.join(LOGS_ROOT, folder, "export.json"),
+                json.dumps({"on": source in wanted}) + "\n",
+            )
+        progress(3, 3, "Starting Fluent Bit" if on else "Stopping Fluent Bit")
+        keep = {f"s{s['id']}-" for s in on}
+        with contextlib.suppress(OSError):
+            for name in os.listdir(f"{EXPORTS_DIR}/db"):
+                if not any(name.startswith(k) for k in keep):
+                    _remove_file(f"{EXPORTS_DIR}/db/{name}")
+        if on:
+            _systemctl("enable", EXPORTS_UNIT)
+            _systemctl("restart", EXPORTS_UNIT)
+        else:
+            _systemctl("disable", "--now", EXPORTS_UNIT)
+            _remove_file(conf)
+            for server in servers:
+                _remove_file(f"{EXPORTS_CONF_DIR}/ca-s{server['id']}.pem")
+        state = [{"id": s["id"], "name": s["name"], "on": s["on"]} for s in servers]
+        _write_file(os.path.join(EXPORTS_CONF_DIR, "servers.json"), json.dumps(state) + "\n")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        return False, f"The export settings couldn't be applied: {e}."
+    found = [{"id": s["id"], "sources": [x for x in s["sources"] if x in sources]} for s in servers]
+    if not on:
+        return True, "Exports are off: nothing is sent.", {"servers": found, "on": False}
+    names = ", ".join(s["name"] for s in on)
+    return True, f"Exports are on, to {names}.", {"servers": found, "on": True}
+
+
+def _metrics(alias):
+    """Fluent Bit's counters for one output, or None."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(FLUENT_BIT_METRICS, timeout=2) as r:  # noqa: S310 (fixed local URL)
+            data = json.loads(r.read(1024 * 1024))
+    except (OSError, ValueError):
+        return None
+    out = data.get("output", {}).get(alias) if isinstance(data, dict) else None
+    return out if isinstance(out, dict) else None
+
+
+def test_event(server, install, now=None):
+    """The test event: the contract's schema, from the main server itself."""
+    now = time.time() if now is None else now
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03d}Z"
+    message = f"Funhau5 test event for log server {server['name']}"
+    return {
+        "@timestamp": stamp,
+        "schema": 1,
+        "observer": {"product": "funhau5", "version": _version(), "install": install},
+        "host": {"name": socket.gethostname()[:64], "type": "main"},
+        "event": {
+            "id": f"test-s{server['id']}-{int(now * 1000)}",
+            "created": stamp,
+            "module": "funhau5",
+            "dataset": "funhau5.test",
+            "kind": "event",
+            "category": ["configuration"],
+            "type": ["info"],
+            "original": message,
+        },
+        "message": message,
+        "tags": ["test"],
+    }
+
+
+def action_exports_test(data):
+    sid = data["server"]
+    try:
+        with open(os.path.join(EXPORTS_CONF_DIR, "servers.json"), encoding="utf-8") as f:
+            servers = json.load(f)
+        with open(EXPORTS_SETTINGS, encoding="utf-8") as f:
+            install = json.load(f)["install"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, "Exports are off: there is nothing to test."
+    server = next((s for s in servers if isinstance(s, dict) and s.get("id") == sid), None)
+    if not server or not server.get("on"):
+        return False, f"Log server {sid} isn't on."
+    alias = f"s{sid}"
+    before = _metrics(alias)
+    path = f"{EXPORTS_DIR}/test/s{sid}.jsonl"
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > TEST_FILE_MAX:
+            _remove_file(path)
+        line = json.dumps(test_event(server, install), ensure_ascii=True, separators=(",", ":"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | NOFOLLOW, 0o640)
+        try:
+            _chgrp(fd, EXPORTS_USER)
+            os.write(fd, (line + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+    except (OSError, KeyError) as e:
+        return False, f"The test event couldn't be written: {e}."
+    progress(1, 1, f"Test event written; watching {server['name']} for up to 15 seconds")
+    after = before
+    for _ in range(30):
+        time.sleep(0.5)
+        after = _metrics(alias)
+        if (
+            before is not None
+            and after is not None
+            and after.get("proc_records", 0) > before.get("proc_records", 0)
+        ):
+            return True, f"The test event went out to {server['name']}.", {"id": sid, "sent": True}
+    detail = ""
+    if after:
+        detail = f" (retries {after.get('retries', 0)}, errors {after.get('errors', 0)})"
+    # Not delivered (yet): a failure, so the job says so. Fluent Bit keeps
+    # trying; its log says why (journalctl -u funhau5-crier).
+    return (
+        False,
+        f"The test event didn't reach {server['name']} within 15 seconds{detail}. Fluent Bit"
+        " keeps trying; why it can't send is in its log: journalctl -u funhau5-crier.",
+        {"id": sid, "sent": False},
+    )
+
+
+CREATE_INPUT = {
+    "module": HoneypotModule(),
+    "name": GuestName(),
+    "logs_days": Int(*LOGS_DAYS),
+    "logs_bytes": Int(*LOGS_BYTES),
+    "logs_disk_gb": Int(*LOGS_DISK_GB),
+    "cores": Int(*CORES),
+    "memory": Int(*MEMORY_MB),
+    "disk_gb": Int(*DISK_GB),
+    "internet": Choice("on", "off"),
+    "ports": Ports(),
+    "cap": Int(-1, CAP_MBIT[1]),
+    "logs_folder": Text(r"(hp[0-9]{2}-[0-9]{1,12})?", 'a honeypot\'s log folder or ""'),
+}
+
+
+# ------------------------------------------------------------ setup (T-083)
+
+# Setup's sections, in their order, and how one runs: setup.sh from the
+# install's checkout, in a transient unit of its own, so it carries on if
+# this runner or the job worker stops (the midway section restarts the
+# worker). The unit leaves its exit code in a file when it ends.
+SETUP_SECTIONS = ("base", "midway", "tools", "firewall", "resolver", "logs", "exports", "desktop")
+# A queue's steps: the sections, then the opening act, which the Midway's job
+# worker takes itself (Portspoof built and started; its opening.py).
+OPENING_ACT = "portspoof"
+QUEUE_STEPS = (*SETUP_SECTIONS, OPENING_ACT)
+# What the opening act depends on: a change here queues it again.
+OPENING_FILES = ("midway/funhau5_midway/opening.py",)
+OPENING_FOLDERS = ("setup/roles/honeypot_portspoof/",)
+SETUP_SCRIPT = "/opt/funhau5/src/setup/setup.sh"
+SETUP_DIR = "/var/lib/funhau5/setup"
+SETUP_TAG = "funhau5-setup"
+SETUP_TIMEOUT = 4 * 3600
+SETUP_POLL = 2
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+SYSTEMCTL = "/usr/bin/systemctl"
+JOURNALCTL = "/usr/bin/journalctl"
+# setup.sh's exit code for a code problem (its syntax check): never retried.
+SETUP_CODE_PROBLEM = 3
+# A failure is transient (worth trying again later) when its last lines say
+# the network or a far end didn't answer (T-072's rules).
+SETUP_TRANSIENT = re.compile(
+    r"(?i)(temporary failure (in name resolution|resolving)|could not resolve|"
+    r"name or service not known|failed to fetch|connection (timed out|refused|reset)|"
+    r"timed out|network is unreachable|no route to host|http error 50[0-9]|"
+    r"\b50[234] (bad gateway|service unavailable|gateway time-?out)|unable to connect|"
+    r"didn't answer|did not answer|failed to update apt cache)"
+)
+# The VM's Notes in Proxmox: Funhau5's part, between these marks; the rest of
+# the Notes is the operator's own and is kept.
+NOTES_BEGIN = "<!-- funhau5:begin -->"
+NOTES_END = "<!-- funhau5:end -->"
+PVE_TOKEN_FILE = "/etc/funhau5/secrets/proxmox-token"  # noqa: S105 (a path)
+VERSION_FILE = "/etc/funhau5/version"
+
+
+def action_setup_section(data):
+    """Run one setup section, or pick up the run already going."""
+    section, position, total = data["section"], data["position"], data["total"]
+    unit = f"funhau5-setup-{section}"
+    rc_file = os.path.join(SETUP_DIR, f"result-{section}.rc")
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    cursor = os.path.join(STATE_DIR, f"setup-{section}.cursor")
+    progress(position, total, f"Setting up: {section}")
+    if _unit_active(unit):
+        emit("log", message=f"{section} is already running: following it")
+    elif data["resume"] == "yes" and os.path.exists(rc_file):
+        rc = _read_rc(rc_file)
+        emit("log", message=f"{section} ended while nobody was following it (exit code {rc})")
+        return _setup_result(section, position, total, rc, _journal(unit, None, last=300))
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(rc_file)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(cursor)
+        _setup_start(section, unit, rc_file)
+        _setup_notes(
+            f"**Funhau5 setup:** {section} ({position} of {total}), started "
+            f"{time.strftime('%H:%M', time.gmtime())} UTC."
+        )
+    invocation = _unit_invocation(unit)
+    lines = []
+    deadline = time.monotonic() + SETUP_TIMEOUT
+    while True:
+        for line in _journal(unit, invocation, cursor=cursor):
+            lines.append(line)
+            task = re.match(r"^TASK \[(.{1,300})\]", line)
+            if task:
+                emit("log", message=task.group(1))
+        del lines[:-300]
+        if not _unit_active(unit):
+            break
+        if time.monotonic() > deadline:
+            subprocess.run([SYSTEMCTL, "stop", unit], check=False, timeout=120)  # noqa: S603
+            fail_detail(
+                section, [*lines[-FAIL_LINES + 1 :], f"no end within {SETUP_TIMEOUT} s, stopped"]
+            )
+            _setup_notes(f"**Funhau5 setup** stopped at {section}: it took too long.")
+            return (
+                False,
+                f"{section} took over {SETUP_TIMEOUT // 3600} hours and was stopped.",
+                {"section": section, "rc": None, "transient": False},
+            )
+        time.sleep(SETUP_POLL)
+    lines += _journal(unit, invocation, cursor=cursor)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(cursor)
+    rc = _read_rc(rc_file) if os.path.exists(rc_file) else None
+    return _setup_result(section, position, total, rc, lines)
+
+
+def _setup_start(section, unit, rc_file):
+    if section not in SETUP_SECTIONS:  # checked before; never reaches a shell otherwise
+        raise Refused(f"unknown section {section}")
+    if not os.path.isfile(SETUP_SCRIPT):
+        raise RuntimeError(f"no setup in {SETUP_SCRIPT}")
+    os.makedirs(SETUP_DIR, mode=0o755, exist_ok=True)
+    command = f"bash {SETUP_SCRIPT} --tags {section}; echo $? > {rc_file}"
+    subprocess.run(  # noqa: S603 (fixed program, checked arguments)
+        [
+            SYSTEMD_RUN,
+            f"--unit={unit}",
+            "--collect",
+            "--quiet",
+            "--expand-environment=no",
+            f"--property=SyslogIdentifier={SETUP_TAG}",
+            "--",
+            "/bin/bash",
+            "-c",
+            command,
+        ],
+        check=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+    log_line(f"setup: {section} started in {unit}")
+
+
+def _setup_result(section, position, total, rc, lines):
+    data = {"section": section, "rc": rc, "transient": False}
+    if rc == 0:
+        if position == total:
+            _setup_notes(
+                f"**Funhau5** is set up ({_version()}), "
+                f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC."
+            )
+        else:
+            _setup_notes(f"**Funhau5 setup:** {section} done ({position} of {total}).")
+        return True, f"{section} is set up.", data
+    tail = "\n".join(lines[-60:])
+    data["transient"] = rc != SETUP_CODE_PROBLEM and SETUP_TRANSIENT.search(tail) is not None
+    fail_detail(section, lines)
+    if rc is None:
+        why = f"{section} stopped without an exit code (was it stopped by hand?)"
+    elif rc == SETUP_CODE_PROBLEM:
+        why = f"{section}: the playbooks failed their syntax check (a code problem)"
+    else:
+        why = f"{section} failed: {_setup_why(lines)}"
+    _setup_notes(
+        f"**Funhau5 setup** stopped at {section} ({position} of {total}). "
+        "The Midway's Setup page says what's next."
+    )
+    return False, why.rstrip(".") + ".", data
+
+
+def _setup_why(lines):
+    """The failure's own message, from Ansible's output or setup.sh."""
+    for line in reversed(lines):
+        found = re.match(r'^\s*"?msg"?:\s*"?(.{1,300}?)"?,?\s*$', line)
+        if found:
+            return mask(found.group(1))
+    for line in reversed(lines):
+        if line.startswith("ERROR: "):
+            return mask(line[7:307])
+    return "a step failed (see the job's log)"
+
+
+def _unit_active(unit):
+    return (
+        subprocess.run(  # noqa: S603
+            [SYSTEMCTL, "is-active", "--quiet", unit], check=False, timeout=30
+        ).returncode
+        == 0
+    )
+
+
+def _unit_invocation(unit):
+    out = subprocess.run(  # noqa: S603
+        [SYSTEMCTL, "show", "-p", "InvocationID", "--value", unit],
+        check=False,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return out if re.fullmatch(r"[0-9a-f]{32}", out) else None
+
+
+def _journal(unit, invocation, cursor=None, last=None):
+    """The run's own output (setup.sh's, not the modules' syslog lines)."""
+    args = [JOURNALCTL, "-t", SETUP_TAG, "-o", "cat", "--no-pager"]
+    args += [f"_SYSTEMD_INVOCATION_ID={invocation}"] if invocation else ["-u", unit]
+    if cursor:
+        args.append(f"--cursor-file={cursor}")
+    if last:
+        args += ["-n", str(last)]
+    out = subprocess.run(  # noqa: S603
+        args, check=False, timeout=60, capture_output=True, text=True
+    ).stdout
+    return out.splitlines()
+
+
+def _read_rc(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _version():
+    try:
+        with open(VERSION_FILE) as f:
+            return f.read().strip()[:80] or "unknown version"
+    except OSError:
+        return "unknown version"
+
+
+def _midway_address():
+    """This VM's address on its default route: where the Midway answers."""
+    out = subprocess.run(  # noqa: S603
+        ["/usr/sbin/ip", "-4", "-o", "route", "get", "1.1.1.1"],
+        check=False,
+        timeout=10,
+        capture_output=True,
+        text=True,
+    ).stdout
+    found = re.search(r"\bsrc ([0-9.]{7,15})\b", out)
+    return found.group(1) if found else None
+
+
+def _setup_notes(text):
+    """Funhau5's part of this VM's Notes in Proxmox. Never fails the job."""
+    try:
+        address = _midway_address()
+        lines = [NOTES_BEGIN, text + "  "]
+        if address:
+            lines.append(f"Midway: https://{address}/ (log in as the operator)")
+        lines.append(NOTES_END)
+        _pve_set_notes("\n".join(lines))
+    except Exception as e:  # the Notes are a convenience
+        log_line(f"setup: the VM's Notes weren't written: {e}")
+
+
+def _pve_access(path=PVE_TOKEN_FILE):
+    values = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.strip().split("=", 1)
+                values[key.strip()] = value.strip()
+    for key in (
+        "PVE_HOST",
+        "PVE_PORT",
+        "PVE_NODE",
+        "PVE_FINGERPRINT",
+        "PVE_TOKEN_ID",
+        "PVE_TOKEN_SECRET",
+    ):
+        if not values.get(key):
+            raise RuntimeError(f"{path} lacks {key}")
+    return values
+
+
+def _pve(access, method, path, fields=None):
+    """One Proxmox API call with the automation token, the certificate pinned."""
+    import http.client
+    import ssl
+    import urllib.parse
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    conn = http.client.HTTPSConnection(
+        access["PVE_HOST"], int(access["PVE_PORT"]), timeout=15, context=context
+    )
+    try:
+        conn.connect()
+        cert = conn.sock.getpeercert(binary_form=True)
+        want = access["PVE_FINGERPRINT"].replace(":", "").strip().lower()
+        if hashlib.sha256(cert).hexdigest() != want:
+            raise RuntimeError("Proxmox's certificate doesn't match the recorded fingerprint")
+        headers = {
+            "Authorization": f"PVEAPIToken={access['PVE_TOKEN_ID']}={access['PVE_TOKEN_SECRET']}"
+        }
+        body = None
+        if fields is not None:
+            body = urllib.parse.urlencode(fields)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        conn.request(method, "/api2/json" + path, body=body, headers=headers)
+        answer = conn.getresponse()
+        raw = answer.read(1024 * 1024)
+    finally:
+        conn.close()
+    if answer.status != 200:
+        raise RuntimeError(f"Proxmox answered {answer.status} {answer.reason} to {method} {path}")
+    return json.loads(raw).get("data")
+
+
+# The Midway's read-only token: the same view of Proxmox as its pages.
+PVE_READONLY_FILE = "/etc/funhau5/midway/proxmox-readonly"
+# A Proxmox name (node, storage) put in a path.
+PVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def action_proxmox_facts(data):
+    """What the Midway's pages read from Proxmox, read here for the job
+    worker, which can't read the read-only token (T-098, the opening act).
+    GETs only, with that token: one "read" event per answer (the cluster's
+    resources, the node's network, each guest's config, each storage's
+    contents), then the node's name in the result."""
+    del data
+    access = _pve_access(PVE_READONLY_FILE)
+    node = access["PVE_NODE"]
+    if not PVE_NAME.match(node):
+        raise Refused("the read-only token names a node that doesn't fit")
+
+    def read(path):
+        answer = _pve(access, "GET", path)
+        emit("read", path=path, data=answer)
+        return answer
+
+    resources = read("/cluster/resources")
+    read(f"/nodes/{node}/network")
+    for r in resources if isinstance(resources, list) else []:
+        if not isinstance(r, dict) or r.get("node") != node:
+            continue
+        guest = r.get("type") in ("qemu", "lxc") and isinstance(r.get("vmid"), int)
+        store = r.get("type") == "storage" and PVE_NAME.match(str(r.get("storage") or ""))
+        if guest and not r.get("template"):
+            read(f"/nodes/{node}/{r['type']}/{r['vmid']}/config")
+        elif store and r.get("status") in (None, "available"):
+            read(f"/nodes/{node}/storage/{r['storage']}/content")
+    return True, "Proxmox read.", {"node": node}
+
+
+def _pve_set_notes(block):
+    access = _pve_access()
+    node = urllib_quote(access["PVE_NODE"])
+    me = socket.gethostname().split(".")[0]
+    vmid = None
+    for vm in _pve(access, "GET", f"/nodes/{node}/qemu") or []:
+        if vm.get("name") == me and "funhau5" in str(vm.get("tags", "")).split(";"):
+            vmid = int(vm["vmid"])
+    if vmid is None:
+        raise RuntimeError(f"no Funhau5 VM named {me} on node {access['PVE_NODE']}")
+    config = _pve(access, "GET", f"/nodes/{node}/qemu/{vmid}/config") or {}
+    notes = str(config.get("description", ""))
+    pattern = re.compile(re.escape(NOTES_BEGIN) + r".*?" + re.escape(NOTES_END), re.S)
+    if pattern.search(notes):
+        notes = pattern.sub(lambda _m: block, notes, count=1)
+    else:
+        notes = block + ("\n\n" + notes if notes.strip() else "")
+    _pve(access, "PUT", f"/nodes/{node}/qemu/{vmid}/config", {"description": notes[:8000]})
+
+
+def urllib_quote(text):
+    import urllib.parse
+
+    return urllib.parse.quote(text, safe="")
+
+
+# ------------------------------------------------------------ updates (T-083)
+
+# Where updates come from: the install's channel and source, in
+# /etc/funhau5/install.json. A github install follows the public repo's
+# release tags; a push install (a test main server) follows a bare repo on
+# the main server that the dev sync makes releases in. A release tag is
+# vMAJOR.MINOR.PATCH with the channel as a suffix, except on main
+# (v0.1.0-dev.1, v1.0.0); an install follows only its own channel's tags.
+SRC_DIR = "/opt/funhau5/src"
+INSTALL_FILE = "/etc/funhau5/install.json"
+REPO_URL = "https://github.com/jdmoore0883/funhau5.git"
+PUSH_REMOTE = "file:///var/lib/funhau5/dev-remote.git"
+RELEASE_NOTES = "https://github.com/jdmoore0883/funhau5/releases/tag/"
+GIT = "/usr/bin/git"
+GIT_TIMEOUT = 600
+CHANNELS = ("dev", "alpha", "beta", "main")
+RELEASE_TAG = (
+    r"v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})"
+    r"(?:-(dev|alpha|beta)\.([1-9][0-9]{0,5}))?"
+)
+_RELEASE_TAG = re.compile(RELEASE_TAG)
+# A pre-release comes before its release: dev, alpha, beta, then none.
+_RANK = {"dev": 0, "alpha": 1, "beta": 2, None: 3}
+# What a changed file in the checkout sets up again (the rest of a role's
+# folder: the sections whose plays use the role, from the new site.yml).
+UPDATE_NONE = frozenset({"setup/VERSION", "setup/setup.sh", "setup/bootstrap.sh"})
+UPDATE_SECTION = {
+    # The core's playbooks, copied to /opt/funhau5/core by the firewall section.
+    "setup/segment.yml": "firewall",
+    "setup/honeypot.yml": "firewall",
+    "setup/resolver.yml": "firewall",
+    "setup/login.yml": "firewall",
+    "setup/funhau5-setup": "base",
+}
+
+
+class UpdateRefused(Exception):
+    """The release fetched can't be installed (nothing was changed)."""
+
+
+def _git(*args, timeout=GIT_TIMEOUT):
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "HOME": "/root"}
+    return subprocess.run(  # noqa: S603
+        [GIT, *args], check=False, timeout=timeout, capture_output=True, text=True, env=env
+    )
+
+
+def _git_why(proc):
+    lines = [x.strip() for x in proc.stderr.splitlines() if x.strip()]
+    fatal = [x for x in lines if x.startswith(("fatal:", "error:"))]
+    why = (fatal or lines or [f"git ended with exit code {proc.returncode}"])[0]
+    return mask(why)[:300]
+
+
+def release_key(tag):
+    """A release tag's order, or None if it isn't one."""
+    found = _RELEASE_TAG.fullmatch(tag)
+    if not found:
+        return None
+    major, minor, patch, channel, number = found.groups()
+    return (int(major), int(minor), int(patch), _RANK[channel], int(number or 0))
+
+
+def release_channel(tag):
+    found = _RELEASE_TAG.fullmatch(tag)
+    return (found.group(4) or "main") if found else None
+
+
+def _install_settings():
+    with open(INSTALL_FILE, encoding="utf-8") as f:
+        value = json.load(f)
+    if not isinstance(value, dict):
+        raise RuntimeError(f"{INSTALL_FILE} is not valid")
+    if value.get("channel") not in CHANNELS:
+        raise RuntimeError(f"{INSTALL_FILE} has no channel (one of: {', '.join(CHANNELS)})")
+    if value.get("source") not in ("github", "push"):
+        raise RuntimeError(f"{INSTALL_FILE} has no source (github or push)")
+    return value
+
+
+def _current_release(src=None):
+    """The checkout's release tag (from setup/VERSION, without build metadata), or None."""
+    try:
+        with open(os.path.join(src or SRC_DIR, "setup", "VERSION"), encoding="utf-8") as f:
+            tag = "v" + f.read(100).strip().split("+")[0]
+    except OSError:
+        return None
+    return tag if release_key(tag) else None
+
+
+def _update_remote(install):
+    return REPO_URL if install["source"] == "github" else PUSH_REMOTE
+
+
+def action_update_check(_data):
+    """The newest release on the install's channel, and whether it's newer."""
+    install = _install_settings()
+    channel, current = install["channel"], _current_release()
+    progress(1, 1, f"Asking for the {channel} channel's releases")
+    proc = _git("ls-remote", "--tags", "--refs", _update_remote(install), timeout=120)
+    if proc.returncode != 0:
+        why = _git_why(proc)
+        return False, f"The list of releases couldn't be read: {why}", {"transient": True}
+    tags = []
+    for line in proc.stdout.splitlines():
+        ref = line.rsplit("\t", 1)[-1]
+        tag = ref.removeprefix("refs/tags/")
+        if ref != tag and release_key(tag) and release_channel(tag) == channel:
+            tags.append(tag)
+    latest = max(tags, key=release_key, default="")
+    newer = bool(latest) and current is not None and release_key(latest) > release_key(current)
+    notes = RELEASE_NOTES + latest if latest and install["source"] == "github" else ""
+    data = {"current": current or "", "latest": latest, "newer": newer, "notes": notes}
+    data["channel"] = channel
+    if current is None:
+        message = "This install's release isn't known (no setup/VERSION in its checkout)."
+    elif newer:
+        message = f"{latest[1:]} is available (this is {current[1:]})."
+    elif latest:
+        message = f"Up to date: {current[1:]}, the newest on the {channel} channel."
+    else:
+        message = f"No releases on the {channel} channel yet."
+    return True, message, data
+
+
+def action_update_apply(data):
+    """Install a newer release: fetch, verify, switch, queue what it changes."""
+    tag = data["tag"]
+    install = _install_settings()
+    current = _current_release()
+    if release_channel(tag) != install["channel"]:
+        return False, f"{tag} is not on this install's channel ({install['channel']}).", None
+    if current is None:
+        return False, "This install's release isn't known (no setup/VERSION).", None
+    if release_key(tag) <= release_key(current):
+        return False, f"{tag} is not newer than {current}: no downgrades.", None
+    if _setup_running():
+        return False, "A setup section is running: update once it has ended.", None
+    steps, new, old = 5, SRC_DIR + ".new", SRC_DIR + ".old"
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    progress(1, steps, f"Fetching {tag}")
+    proc = _git(
+        "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1",
+        "--branch", tag, "--", _update_remote(install), new,
+    )  # fmt: skip
+    if proc.returncode != 0:
+        shutil.rmtree(new, ignore_errors=True)
+        return False, f"{tag} couldn't be fetched: {_git_why(proc)}", {"transient": True}
+    try:
+        if _current_release(new) != tag:
+            raise UpdateRefused(f"its setup/VERSION doesn't say {tag[1:]}")
+        progress(2, steps, "Checking it")
+        _update_verify(new, tag)
+        progress(3, steps, f"Comparing it with {current}")
+        changed = tree_changes(SRC_DIR, new)
+        sections = sections_for(changed, os.path.join(new, "setup", "site.yml"))
+    except (UpdateRefused, OSError, ValueError) as e:
+        shutil.rmtree(new, ignore_errors=True)
+        return False, f"{tag} was not installed: {e}", None
+    progress(4, steps, f"Switching to {tag}")
+    if os.path.isdir(SRC_DIR):
+        os.rename(SRC_DIR, old)
+    os.rename(new, SRC_DIR)
+    shutil.rmtree(old, ignore_errors=True)
+    install["release"] = tag
+    mode = stat.S_IMODE(os.stat(INSTALL_FILE).st_mode)
+    _write_file(INSTALL_FILE, json.dumps(install) + "\n", mode=mode)
+    _write_file(VERSION_FILE, tag[1:] + "\n")
+    progress(5, steps, "Queueing what it changes")
+    log_line(f"update: {current} to {tag}, {len(changed)} files changed: {', '.join(sections)}")
+    result = {"from": current, "to": tag, "sections": sections, "changed": len(changed)}
+    if not sections:
+        return True, f"Updated to {tag[1:]}; nothing needs setting up again.", result
+    os.makedirs(SETUP_DIR, mode=0o755, exist_ok=True)
+    queue = {"id": f"{tag[1:]}-update-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"}
+    queue["sections"] = sections
+    _write_file(os.path.join(SETUP_DIR, "queue.json"), json.dumps(queue) + "\n")
+    _setup_notes(f"**Funhau5** is updating to {tag[1:]}: {', '.join(sections)}.")
+    what = ", ".join(sections)
+    return True, f"Updated to {tag[1:]}; setting up again: {what}.", result
+
+
+def _update_verify(folder, tag):
+    """Check the release fetched. Nothing yet: signed releases come with T-088."""
+    del folder, tag
+
+
+def _setup_running():
+    out = subprocess.run(  # noqa: S603
+        [SYSTEMCTL, "list-units", "--state=active", "--plain", "--no-legend", "funhau5-setup-*"],
+        check=False,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return bool(out.strip())
+
+
+def _digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    executable = "x" if os.stat(path).st_mode & 0o111 else "-"
+    return h.hexdigest() + executable
+
+
+def tree_files(root):
+    """{path in the tree: its content's digest}, without .git and the push mark."""
+    found = {}
+    if not os.path.isdir(root):
+        return found
+    for folder, dirs, files in os.walk(root):
+        rel = os.path.relpath(folder, root).replace(os.sep, "/")
+        prefix = "" if rel == "." else rel + "/"
+        if not prefix:
+            dirs[:] = [d for d in dirs if d != ".git"]
+        for name in [d for d in dirs if os.path.islink(os.path.join(folder, d))]:
+            dirs.remove(name)
+            files.append(name)
+        for name in files:
+            path = os.path.join(folder, name)
+            if prefix + name == ".pushed":
+                continue
+            if os.path.islink(path):
+                found[prefix + name] = "link:" + os.readlink(path)
+            else:
+                found[prefix + name] = _digest(path)
+    return found
+
+
+def tree_changes(old_root, new_root):
+    """The paths added, removed or changed between two trees, sorted."""
+    old, new = tree_files(old_root), tree_files(new_root)
+    return sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+
+
+def site_roles(site_file):
+    """{role: its setup sections}, from site.yml's plays and their tags."""
+    import yaml
+
+    with open(site_file, encoding="utf-8") as f:
+        plays = yaml.safe_load(f)
+    if not isinstance(plays, list):
+        raise ValueError("site.yml holds no plays")
+    roles = {}
+    for play in plays:
+        if not isinstance(play, dict):
+            continue
+        play_tags = set(play.get("tags") or [])
+        entries = list(play.get("roles") or [])
+        for task in play.get("tasks") or []:
+            if isinstance(task, dict) and isinstance(
+                task.get("ansible.builtin.include_role"), dict
+            ):
+                entries.append({"role": task["ansible.builtin.include_role"].get("name")})
+        for entry in entries:
+            name = entry if isinstance(entry, str) else (entry or {}).get("role")
+            tags = play_tags | set((entry.get("tags") if isinstance(entry, dict) else None) or [])
+            sections = {t for t in tags if t in SETUP_SECTIONS}
+            if not sections and "always" in tags:
+                sections = {"base"}  # runs with every section: base is the shortest
+            if isinstance(name, str):
+                roles.setdefault(name, set()).update(sections)
+    return roles
+
+
+def sections_for(changed, site_file):
+    """The setup steps a release's changed files need run again, in order: an
+    update that sets everything up again, or changes the opening act's own
+    files, ends with the opening act too."""
+    roles = site_roles(site_file)
+    out = set()
+    for path in changed:
+        if path in OPENING_FILES or path.startswith(OPENING_FOLDERS):
+            out.add(OPENING_ACT)
+        parts = path.split("/")
+        if parts[0] == "midway":
+            out.add("midway")
+        elif parts[0] != "setup" or path in UPDATE_NONE:
+            continue  # rollout.sh, honeypots/ (the catalogue's own check), docs
+        elif path in UPDATE_SECTION:
+            out.add(UPDATE_SECTION[path])
+        elif len(parts) > 3 and parts[1] == "roles":
+            # A role no play uses is one the firewall section copies into the
+            # core (honeypot modules, the core's own roles).
+            out.update(roles.get(parts[2]) or {"firewall"})
+        else:
+            out.update(QUEUE_STEPS)  # site.yml, the inventory, ansible.cfg, ...
+    return [s for s in QUEUE_STEPS if s in out]
+
+
+# ------------------------------------------------------------ honeypot catalogue (T-084)
+
+# The catalogue: honeypots/catalogue.yml on the install's channel branch (dev,
+# alpha, beta or main) of the repo its updates come from. Fetched into a bare
+# repo of its own (a ref, never checked out); a module's folder is packed from
+# that ref with git archive and added the way an upload is (_module_install),
+# marked as the catalogue's. Portspoof is built in and never in it.
+CATALOGUE_REPO = "/var/lib/funhau5/catalogue.git"
+CATALOGUE_REF = "refs/funhau5/catalogue"
+CATALOGUE_FILE = "honeypots/catalogue.yml"
+MAX_CATALOGUE = 64 * 1024
+MAX_CATALOGUE_MODULES = 200
+MODULE_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+
+
+def _catalogue_git(*args, timeout=GIT_TIMEOUT):
+    return _git(f"--git-dir={CATALOGUE_REPO}", *args, timeout=timeout)
+
+
+def _catalogue_fetch_ref(install):
+    """Fetch the channel's branch into the catalogue's ref; None, or why not."""
+    if not os.path.isdir(CATALOGUE_REPO):
+        proc = _git("init", "--quiet", "--bare", CATALOGUE_REPO, timeout=60)
+        if proc.returncode != 0:
+            return f"its folder couldn't be made: {_git_why(proc)}"
+    branch = install["channel"]
+    proc = _catalogue_git(
+        "fetch", "--quiet", "--depth", "1", "--no-tags", "--",
+        _update_remote(install), f"+refs/heads/{branch}:{CATALOGUE_REF}",
+    )  # fmt: skip
+    return None if proc.returncode == 0 else _git_why(proc)
+
+
+def _catalogue_read():
+    """The catalogue's modules from the fetched ref ([] if it has none)."""
+    proc = _catalogue_git("cat-file", "-e", f"{CATALOGUE_REF}:{CATALOGUE_FILE}", timeout=60)
+    if proc.returncode != 0:
+        return []
+    proc = _catalogue_git("show", f"{CATALOGUE_REF}:{CATALOGUE_FILE}", timeout=60)
+    if proc.returncode != 0:
+        raise RuntimeError(f"it can't be read: {_git_why(proc)}")
+    if len(proc.stdout) > MAX_CATALOGUE:
+        raise RuntimeError(f"it is over {MAX_CATALOGUE // 1024} KB")
+    return catalogue_modules(proc.stdout)
+
+
+def catalogue_modules(text):
+    """The catalogue file's modules, checked; RuntimeError (why) if it doesn't fit."""
+    import yaml
+
+    try:
+        value = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
+        raise RuntimeError("it isn't valid YAML") from e
+    if not isinstance(value, dict) or value.get("format") != 1:
+        raise RuntimeError("it isn't a catalogue this core reads (format: 1)")
+    entries = value.get("modules") or []
+    if not isinstance(entries, list) or len(entries) > MAX_CATALOGUE_MODULES:
+        raise RuntimeError(f"its modules aren't a list of up to {MAX_CATALOGUE_MODULES}")
+    modules, seen = [], set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RuntimeError("an entry isn't a list of fields")
+        name = entry.get("name")
+        if not isinstance(name, str) or not HoneypotModule.PATTERN.fullmatch(name):
+            raise RuntimeError(f"an entry's name isn't a module's: {_plain(name, 60)}")
+        if name in seen:
+            raise RuntimeError(f"{name} is in it twice")
+        seen.add(name)
+        version, core = str(entry.get("version", "")), str(entry.get("core", ""))
+        if not MODULE_VERSION.fullmatch(version):
+            raise RuntimeError(f"{name}'s version isn't MAJOR.MINOR.PATCH")
+        if not release_key("v" + core):
+            raise RuntimeError(f"{name}'s core isn't a release (0.1.0-dev.1)")
+        folder = entry.get("folder")
+        if not isinstance(folder, str) or not HoneypotModule.PATTERN.fullmatch(folder):
+            raise RuntimeError(f"{name}'s folder isn't a module's folder name")
+        modules.append(
+            {
+                "name": name,
+                "title": _plain(entry.get("title") or name, 60),
+                "version": version,
+                "core": core,
+                "folder": folder,
+                "summary": _plain(" ".join(str(entry.get("summary") or "").split()), 300),
+            }
+        )
+    return modules
+
+
+def _catalogue_installable(modules):
+    current = _current_release()
+    for module in modules:
+        needs = release_key("v" + module["core"])
+        module["installable"] = current is not None and needs <= release_key(current)
+    return current
+
+
+def action_catalogue_check(_data):
+    """The catalogue's modules, each with whether this core can install it."""
+    install = _install_settings()
+    progress(1, 1, f"Fetching the {install['channel']} branch's catalogue")
+    why = _catalogue_fetch_ref(install)
+    if why is not None:
+        return False, f"The catalogue couldn't be fetched: {why}", {"transient": True}
+    try:
+        modules = _catalogue_read()
+    except RuntimeError as e:
+        return False, f"The catalogue was refused: {e}.", None
+    current = _catalogue_installable(modules)
+    data = {"modules": modules, "core": current or ""}
+    if not modules:
+        return True, f"The {install['channel']} branch's catalogue is empty.", data
+    count = len(modules)
+    return True, f"The catalogue lists {count} honeypot{'s' if count != 1 else ''}.", data
+
+
+def action_catalogue_fetch(data):
+    """Add one module from the catalogue, ready to install, like an upload."""
+    name = data["module"]
+    install = _install_settings()
+    progress(1, 4, "Fetching the catalogue")
+    why = _catalogue_fetch_ref(install)
+    if why is not None:
+        return False, f"The catalogue couldn't be fetched: {why}", {"transient": True}
+    try:
+        modules = _catalogue_read()
+    except RuntimeError as e:
+        return False, f"The catalogue was refused: {e}.", None
+    _catalogue_installable(modules)
+    entry = next((m for m in modules if m["name"] == name), None)
+    if entry is None:
+        return False, f"{name} isn't in the catalogue.", None
+    if not entry["installable"]:
+        return False, f"{entry['title']} needs core {entry['core']} or newer: update first.", None
+    tree = f"{CATALOGUE_REF}:honeypots/{entry['folder']}"
+    work = tempfile.mkdtemp(prefix=".new-", dir=HONEYPOT_MODULES_DIR)
+    try:
+        with tempfile.TemporaryFile() as tar:
+            progress(2, 4, f"Packing {entry['title']} {entry['version']}")
+            _catalogue_archive(tree, tar)
+            ok, message, *extra = _module_install(tar, work, (name, entry["version"]))
+        return (ok, message, *extra)
+    except RuntimeError as e:
+        return False, f"The module couldn't be added: {e}.", None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _catalogue_archive(tree, out):
+    """The module's folder from the fetched ref, as a plain tar in out."""
+    proc = subprocess.Popen(  # noqa: S603 (fixed program; the tree is checked)
+        [GIT, f"--git-dir={CATALOGUE_REPO}", "archive", "--format=tar", tree],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/root"},
+    )
+    size, limit = 0, MAX_UNPACKED + MAX_FILES * 8192
+    try:
+        while chunk := proc.stdout.read(65536):
+            size += len(chunk)
+            if size > limit:
+                proc.kill()
+                break
+            out.write(chunk)
+        proc.wait(timeout=GIT_TIMEOUT)
+    finally:
+        proc.stdout.close()
+    if size > limit:
+        raise RuntimeError(f"it is more than {MAX_UNPACKED // 2**20} MB")
+    if proc.returncode != 0:
+        raise RuntimeError("its folder isn't in the catalogue's branch")
+
+
+ACTIONS = {
+    "check_login": ({"user": Name(), "password": Secret()}, action_check_login),
+    "test": ({"steps": Int(1, 10), "seconds": Int(0, 10)}, action_test),
+    "firewall_status": ({}, action_firewall_status),
+    "gatekeeper_status": ({}, action_gatekeeper_status),
+    "gatekeeper_dns": (
+        {"servers": Text(r"([0-9.]{7,15}(,[0-9.]{7,15}){0,2})?", "up to 3 IPv4 addresses")},
+        action_gatekeeper_dns,
+    ),
+    "firewall_wan": (
+        {
+            "wan": Choice("wan1", "wan2"),
+            "mode": Choice("dhcp", "static"),
+            "address": Text(r"([0-9.]{7,15}/[0-9]{1,2})?", "an IPv4 address with its prefix"),
+            "gateway": Text(r"([0-9.]{7,15})?", "an IPv4 address"),
+        },
+        action_firewall_wan,
+    ),
+    "wan_mac": (
+        {"wan": Choice("wan1", "wan2"), "mac": Text(MAC_TEXT, "a MAC address (AA:BB:CC:DD:EE:FF)")},
+        action_wan_mac,
+    ),
+    "segment_create": ({}, action_segment_create),
+    "segment_remove": ({"segment": Segment()}, action_segment_remove),
+    "doh_servers": ({"addresses": Addresses()}, action_doh_servers),
+    "honeypot_create": (CREATE_INPUT, action_honeypot_create),
+    "honeypot_rebuild": (
+        {**CREATE_INPUT, "segment": Segment(), "after": Choice("enable", "stop")},
+        action_honeypot_rebuild,
+    ),
+    "honeypot_purge": (
+        {
+            "module": HoneypotModule(),
+            "segment": Text(r"(HP(0[1-9]|[1-9][0-9]))?", 'a segment or ""'),
+        },
+        action_honeypot_purge,
+    ),
+    "honeypot_enable": ({"segment": Segment()}, action_honeypot_enable),
+    "honeypot_disable": ({"segment": Segment()}, action_honeypot_disable),
+    "honeypot_reset": (
+        {"segment": Segment(), "after": Choice("enable", "stop")},
+        action_honeypot_reset,
+    ),
+    "honeypot_internet": (
+        {"segment": Segment(), "internet": Choice("on", "off")},
+        action_honeypot_internet,
+    ),
+    "honeypot_cap": (
+        {"segment": Segment(), "mbit": Int(*CAP_MBIT)},
+        action_honeypot_cap,
+    ),
+    "honeypot_delete": (
+        {"segment": Segment(), "logs": Choice("delete", "keep")},
+        action_honeypot_delete,
+    ),
+    "logs_retention": (
+        {"folder": LogFolder(), "days": Int(*LOGS_DAYS), "bytes": Int(*LOGS_BYTES)},
+        action_logs_retention,
+    ),
+    "logs_delete": ({"folder": LogFolder()}, action_logs_delete),
+    "module_add": (
+        {"upload": Text(r"[0-9a-f]{32}\.(tgz|zip|7z)", "an uploaded package's name")},
+        action_module_add,
+    ),
+    "module_remove": ({"module": HoneypotModule()}, action_module_remove),
+    "exports_apply": (
+        {"install": Install(), "max_event": Int(*MAX_EVENT), "servers": LogServers()},
+        action_exports_apply,
+    ),
+    "exports_test": ({"server": Int(1, 999)}, action_exports_test),
+    "resolver_upstream": (
+        {"servers": Text(r"([0-9.]{7,15}(,[0-9.]{7,15}){0,3})?", "up to 4 IPv4 addresses")},
+        action_resolver_upstream,
+    ),
+    "login_sync": ({}, action_login_sync),
+    "password_change": (
+        {"user": Name(), "current": Secret(), "new": NewPassword()},
+        action_password_change,
+    ),
+    "login_status": ({}, action_login_status),
+    # Proxmox as the Midway's pages see it, for the job worker (T-098).
+    "proxmox_facts": ({}, action_proxmox_facts),
+    "setup_section": (
+        {
+            "section": Choice(*SETUP_SECTIONS),
+            "resume": Choice("yes", "no"),
+            "position": Int(1, len(SETUP_SECTIONS)),
+            # The queue's total also counts the opening act (QUEUE_STEPS).
+            "total": Int(1, len(QUEUE_STEPS)),
+        },
+        action_setup_section,
+    ),
+    "update_check": ({}, action_update_check),
+    "catalogue_check": ({}, action_catalogue_check),
+    "catalogue_fetch": ({"module": HoneypotModule()}, action_catalogue_fetch),
+    "update_apply": (
+        {"tag": Text(RELEASE_TAG, "a release tag (v0.1.0-dev.1)")},
+        action_update_apply,
+    ),
+}
+
+
+# ------------------------------------------------------------ main
+
+
+def read_request(stdin):
+    """The request: one line of JSON, read before anything else."""
+    raw = stdin.readline(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        raise Refused("the request is too long")
+    try:
+        request = json.loads(raw)
+    except ValueError as e:
+        raise Refused("the request is not valid JSON") from e
+    if not isinstance(request, dict) or set(request) != {"action", "input"}:
+        raise Refused('the request must be {"action": NAME, "input": {...}}')
+    return request["action"], request["input"]
+
+
+def main(stdin, caller):
+    """Run one request: (ok, message, data or None). caller: a user name, or None for root."""
+    if caller is not None and caller not in CALLERS:
+        raise Refused(f"{caller} may not use the runner")
+    action, data = read_request(stdin)
+    if not isinstance(action, str) or action not in ACTIONS:
+        raise Refused("unknown action (one of: " + ", ".join(sorted(ACTIONS)) + ")")
+    if caller is not None:
+        allowed = CALLERS[caller]
+        if allowed is not None and action not in allowed:
+            raise Refused(f"{caller} may not run {action}")
+    schema, run = ACTIONS[action]
+    data = validate(schema, data)
+    log_line(f"{caller or 'root'} {action} {json.dumps(loggable(schema, data))}")
+    ok, message, *extra = run(data)
+    log_line(f"{caller or 'root'} {action} {'ok' if ok else 'failed'}: {message}")
+    return ok, message, (extra[0] if extra else None)
+
+
+def caller_of(fd):
+    """Who is on the other end of the socket: a user name, None for root."""
+    try:
+        sock = socket.socket(fileno=os.dup(fd))
+    except OSError as e:
+        raise Refused("stdin is not the runner's socket") from e
+    with sock:
+        if sock.family != socket.AF_UNIX:
+            raise Refused("the runner answers only on its Unix socket")
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    _pid, uid, _gid = struct.unpack("3i", creds)
+    if uid == 0:
+        return None
+    import pwd
+
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0:
+        sys.stderr.write("funhau5-run must run as root (started by funhau5-run.socket).\n")
+        sys.exit(2)
+    if sys.argv[1:] not in ([], ["--socket"]):
+        sys.stderr.write("usage: funhau5-run [--socket] (the request on stdin)\n")
+        sys.exit(2)
+    who = None
+    try:
+        # By hand (no --socket) only root gets this far: the caller is root.
+        who = caller_of(0) if sys.argv[1:] == ["--socket"] else None
+        ok, message, data = main(sys.stdin, who)
+    except Refused as e:
+        log_line(f"{who or 'root'} refused: {e}")
+        emit("result", ok=False, message=f"Refused: {e}")
+        sys.exit(2)
+    except Exception as e:
+        log_line(f"{who or 'root'} error: {e!r}")
+        emit("error", message=mask(f"runner: {type(e).__name__}: {e}")[:2000])
+        emit("result", ok=False, message="The runner failed; see /var/log/funhau5/runner.log.")
+        sys.exit(1)
+    emit("result", ok=ok, message=message, **({"data": data} if data is not None else {}))
+    sys.exit(0 if ok else 1)

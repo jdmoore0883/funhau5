@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the Midway's job worker (as {{ midway_worker_user }}; the only user the
+# root runner takes jobs from).
+[Unit]
+Description=Funhau5 Midway job worker
+After=network.target funhau5-run.socket
+Wants=funhau5-run.socket
+
+[Service]
+User={{ midway_worker_user }}
+Group={{ midway_group }}
+EnvironmentFile=-{{ midway_env_file }}
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={{ midway_app_dir }}
+ExecStart=/usr/bin/python3 {{ midway_app_dir }}/worker/funhau5-worker
+StandardOutput=append:{{ midway_log_dir }}/worker.log
+StandardError=append:{{ midway_log_dir }}/worker.log
+Restart=on-failure
+RestartSec=5
+UMask=0007
+# Hardening, as for the Midway. Root's work goes through the runner's socket
+# (its own unit, outside these limits).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths={{ midway_data_dir }} {{ midway_log_dir }}
+
+[Install]
+WantedBy=multi-user.target

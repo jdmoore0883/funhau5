@@ -1,0 +1,98 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The main server's own certificate (self-signed, EC P-256, no CA), made once
+# and kept on reruns so its fingerprint stays the same. The Midway's nginx
+# uses it; the finish section will swap it into xrdp. The private key is
+# readable by root and the ssl-cert group only (xrdp reads it as a member,
+# as it does Debian's snakeoil key). Its fingerprint goes to the summary.
+
+- name: Add the certificate's folder
+  ansible.builtin.file:
+    path: "{{ base_cert_dir }}"
+    state: directory
+    owner: root
+    group: "{{ base_cert_key_group }}"
+    mode: "0750"
+
+- name: Look for the certificate
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ base_cert_file }}"
+    - "{{ base_cert_key }}"
+  register: base_cert_stat
+
+- name: Make the certificate (none yet)
+  when: not (base_cert_stat.results | map(attribute='stat.exists') | min)
+  block:
+    - name: Read the main server's name
+      ansible.builtin.command:
+        argv: [hostname, --short]
+      register: base_hostname
+      changed_when: false
+
+    - name: Write the certificate's settings
+      ansible.builtin.copy:
+        dest: "{{ base_cert_dir }}/openssl.cnf"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          [req]
+          distinguished_name = dn
+          prompt = no
+          x509_extensions = ext
+          [dn]
+          CN = {{ base_hostname.stdout | trim }}
+          [ext]
+          basicConstraints = critical,CA:FALSE
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = serverAuth
+          subjectKeyIdentifier = hash
+          subjectAltName = DNS:{{ base_hostname.stdout | trim }},IP:{{ base_cert_address }}
+
+    - name: Make the certificate (EC P-256)
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:P-256", -nodes,
+               -days, "{{ base_cert_days }}", -config, "{{ base_cert_dir }}/openssl.cnf",
+               -keyout, "{{ base_cert_key }}", -out, "{{ base_cert_file }}"]
+      changed_when: true
+
+    - name: Remove the certificate's settings
+      ansible.builtin.file:
+        path: "{{ base_cert_dir }}/openssl.cnf"
+        state: absent
+
+- name: Set the private key's owner and mode
+  ansible.builtin.file:
+    path: "{{ base_cert_key }}"
+    owner: root
+    group: "{{ base_cert_key_group }}"
+    mode: "0640"
+
+- name: Set the certificate's owner and mode
+  ansible.builtin.file:
+    path: "{{ base_cert_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the certificate's fingerprint
+  ansible.builtin.command:
+    argv: [openssl, x509, -in, "{{ base_cert_file }}", -noout, -fingerprint, -sha256]
+  register: base_cert_fp
+  changed_when: false
+  check_mode: false
+  failed_when: base_cert_fp.rc != 0 and not ansible_check_mode
+
+- name: Write the base summary
+  ansible.builtin.copy:
+    dest: "{{ base_summary_file }}"
+    owner: "{{ funhau5_operator }}"
+    mode: "0644"
+    content: |
+      Main server certificate: {{ base_cert_file }}
+        Its SHA-256 fingerprint (the Midway shows it; RDP will after the finish section):
+        {{ base_cert_fp.stdout | default('unknown') | regex_replace('^.*=', '') }}

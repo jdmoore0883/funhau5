@@ -1,0 +1,152 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The DNS resolver section, first part (the core's, as root, with the
+# Proxmox token); needs the firewall section done first:
+#   1. connects to Proxmox, finds this VM and the firewall VM;
+#   2. adds the DNS bridge (next free vmbrN, no host address) and the
+#      firewall's NIC on it, unless already there;
+#   3. downloads Debian 13's standard template (once), creates the container
+#      (0r4c13, unprivileged) with the main server's SSH key, starts it;
+#   4. has the firewall module set up segment DNS (198.19.255.252/30) with its
+#      rules: out through WAN 2 only, no bogons, no hairpin; until the
+#      resolver is finished, the firewall also answers its DNS (the build);
+#   5. adds it to the inventory, for the next play (resolver_guest) to set
+#      up inside; the last play (finish.yml) closes the build.
+# Proxmox is the record (no state file). If a run fails, what it made stays
+# (a rerun picks it up). In a dry run (--check) it only says what is there.
+
+- name: DNS resolver section
+  block:
+    - name: Keep the summary's place
+      ansible.builtin.set_fact:
+        rs_summary_file: "{{ funhau5_setup_dir }}/resolver-summary.txt"
+
+    - name: Remove the last run's resolver summary
+      ansible.builtin.file:
+        path: "{{ rs_summary_file }}"
+        state: absent
+
+    - name: Look for the firewall section's record
+      ansible.builtin.stat:
+        path: "{{ firewall_core_file }}"
+      register: rs_core_stat
+
+    - name: Stop if the firewall section hasn't run
+      ansible.builtin.fail:
+        msg: >-
+          The firewall isn't set up yet ({{ firewall_core_file }} is missing).
+          Run the firewall section first (sudo funhau5-setup firewall).
+      when: not rs_core_stat.stat.exists
+
+    - name: Read it
+      ansible.builtin.slurp:
+        src: "{{ firewall_core_file }}"
+      register: rs_core_raw
+
+    - name: Keep the firewall module's input
+      ansible.builtin.set_fact:
+        fw_check_input: "{{ (rs_core_raw.content | b64decode | from_json).input }}"
+        rs_fw_module: "{{ (rs_core_raw.content | b64decode | from_json).module }}"
+
+    - name: Stop if the firewall has no WAN 2
+      ansible.builtin.fail:
+        msg: The firewall has no WAN 2 yet. Run the firewall section first (sudo funhau5-setup firewall).
+      when: fw_check_input.segments | selectattr('role', 'equalto', 'honeypot_uplink') | list | length == 0
+
+    - name: Read the firewall module's manifest
+      ansible.builtin.include_vars:
+        file: "{{ firewall_modules_dir }}/{{ rs_fw_module }}/manifest.yml"
+        name: fw_manifest
+
+    - name: Stop if the firewall module can't do this yet
+      ansible.builtin.fail:
+        msg: >-
+          The firewall module {{ rs_fw_module }} lacks add_segment or apply_policy.
+          Run the firewall section first, to update it (sudo funhau5-setup firewall).
+      when: not (fw_manifest.entry_points | default([]) is superset(['add_segment', 'apply_policy']))
+
+    - name: Add a temporary folder (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: funhau5-resolver.
+      register: rs_tmp_dir
+      check_mode: false
+
+    - name: Keep it (the firewall section's tasks use it too)
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ rs_tmp_dir.path }}"
+        rs_tmp: "{{ rs_tmp_dir.path }}"
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: proxmox.yml
+
+    - name: This VM
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: find_self.yml
+
+    - name: Firewall VM
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: find_firewall.yml
+
+    - name: Stop if there is no firewall VM
+      ansible.builtin.fail:
+        msg: No firewall VM ({{ firewall_name }}). Run the firewall section first (sudo funhau5-setup firewall).
+      when: fw_vmid == ''
+
+    - name: The container, if it is there
+      ansible.builtin.include_tasks: find.yml
+
+    - name: DNS bridge
+      ansible.builtin.include_tasks: bridge.yml
+
+    - name: Dry run
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('Would add the DNS bridge, the firewall NIC on it and segment DNS, ' if rs_bridge == '' else 'DNS bridge: ' ~ rs_bridge ~ '; ')
+          ~ ('would create the DNS resolver ' ~ resolver_name ~ ' (' ~ resolver_address ~ ')' if rs_vmid == ''
+          else 'DNS resolver: container ' ~ rs_vmid ~ ' (' ~ resolver_name ~ '), ' ~ rs_status ~ ': kept and set up again') }}
+      changed_when: rs_bridge == '' or rs_vmid == ''
+      when: ansible_check_mode
+
+    - name: Build
+      when: not ansible_check_mode
+      block:
+        - name: The firewall's NIC on the DNS bridge
+          ansible.builtin.include_tasks: fw_nic.yml
+
+        - name: The container
+          ansible.builtin.include_tasks: container.yml
+
+        - name: Segment DNS on the firewall
+          ansible.builtin.include_tasks: segment.yml
+
+        - name: Reach it
+          ansible.builtin.include_tasks: connect.yml
+
+  rescue:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ rs_tmp }}"
+        state: absent
+      when: rs_tmp is defined
+      check_mode: false
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          The DNS resolver section stopped: {{ ansible_failed_result.msg | default('a step failed') }}
+          What this run made is kept; retrying the section picks it up.
+          Details are in {{ funhau5_log | default('the log') }}.
+
+- name: Delete the temporary folder (dry run)
+  ansible.builtin.file:
+    path: "{{ rs_tmp }}"
+    state: absent
+  when: ansible_check_mode and rs_tmp is defined
+  check_mode: false

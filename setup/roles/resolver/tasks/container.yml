@@ -1,0 +1,163 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The resolver container: the main server's SSH key (made once), Debian 13's
+# standard template (downloaded once, kept), then the container, created
+# unprivileged in the funhau5 pool if it isn't there, and started.
+# Its DNS server is the firewall (198.19.255.253) until finish.yml points it
+# at its own resolver (127.0.0.1): while it is still the firewall, the run is
+# in its build (rs_in_build).
+
+- name: Add the resolver's folder (root only)
+  ansible.builtin.file:
+    path: "{{ resolver_dir }}"
+    state: directory
+    owner: root
+    group: root
+    # No secrets in it, and the Midway reads upstream.json; core.json is 0600.
+    mode: "0755"
+
+- name: Make the main server's SSH key for the resolver (once)
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ resolver_user }}", -f, "{{ resolver_key_file }}"]
+    creates: "{{ resolver_key_file }}"
+
+- name: Keep the key root's alone
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: root
+    group: root
+    mode: "{{ '0600' if item == resolver_key_file else '0644' }}"
+  loop: ["{{ resolver_key_file }}", "{{ resolver_key_file }}.pub"]
+
+- name: Read the public key
+  ansible.builtin.slurp:
+    src: "{{ resolver_key_file }}.pub"
+  register: rs_pub_raw
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    rs_pubkey: "{{ rs_pub_raw.content | b64decode | trim }}"
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# rs_vmid is set inside, which would skip the rest of the block.
+- name: Is there a container to create?
+  ansible.builtin.set_fact:
+    rs_create: "{{ rs_vmid == '' }}"
+
+- name: Create the container
+  when: rs_create | bool
+  block:
+    - name: Find this machine's architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: rs_arch
+      changed_when: false
+
+    - name: The template
+      ansible.builtin.include_tasks: template.yml
+
+    - name: Ask Proxmox for a free ID
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: GET
+        pve_path: /cluster/nextid
+
+    - name: Keep it, and pick the resolver's MAC
+      ansible.builtin.set_fact:
+        rs_vmid: "{{ pve_data | string }}"
+        rs_mac: >-
+          {{ '%s:%02X:%02X:%02X' | format(resolver_mac_prefix, 256 | random, 256 | random, 256 | random) }}
+
+    - name: "Create the container {{ rs_vmid }} ({{ resolver_name }})"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc"
+        pve_form:
+          vmid: "{{ rs_vmid }}"
+          ostemplate: "{{ rs_template }}"
+          hostname: "{{ resolver_name }}"
+          description: "{{ resolver_description }}"
+          pool: "{{ resolver_pool }}"
+          unprivileged: 1
+          arch: "{{ rs_arch.stdout | trim }}"
+          cores: "{{ resolver_cores }}"
+          memory: "{{ resolver_memory }}"
+          swap: "{{ resolver_swap }}"
+          rootfs: "{{ fw_vm_storage }}:{{ resolver_disk_gb }}"
+          net0: >-
+            name=eth0,bridge={{ rs_bridge }},hwaddr={{ rs_mac }},ip={{ resolver_address }}/{{ resolver_prefix }},gw={{ resolver_fw }},firewall=0
+          nameserver: "{{ resolver_fw }}"
+          searchdomain: "{{ resolver_domain }}"
+          ssh-public-keys: "{{ rs_pubkey }}"
+          onboot: 1
+
+    - name: Remember that this run made it
+      ansible.builtin.set_fact:
+        rs_created: true
+        rs_status: stopped
+
+    # Tags and nesting only once it is in the pool: Proxmox checks them on
+    # /vms/<id> alone when creating a container, where the token has no rights
+    # yet (HTTP 403). The tag marks it as Stage 2's, so if this fails the
+    # container goes again, and a rerun creates it afresh.
+    - name: Tag it and allow nesting
+      block:
+        - name: "Tag the container {{ rs_vmid }} and allow nesting"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            rs_fw_task: pve.yml
+            pve_method: PUT
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ rs_vmid }}/config"
+            pve_form:
+              tags: "{{ resolver_tags }}"
+              features: nesting=1
+      rescue:
+        - name: Keep why
+          ansible.builtin.set_fact:
+            rs_tag_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+
+        - name: "Delete the untagged container {{ rs_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            rs_fw_task: pve.yml
+            pve_method: DELETE
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ rs_vmid }}?purge=1&destroy-unreferenced-disks=1"
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: "Couldn't tag the new container, so it was deleted again. {{ rs_tag_error }}"
+
+    - name: "Created the DNS resolver"
+      ansible.builtin.debug:
+        msg: "Created the DNS resolver: container {{ rs_vmid }} ({{ resolver_name }}), {{ resolver_address }}, MAC {{ rs_mac }}, on {{ rs_bridge }}."
+      changed_when: true
+
+- name: Start the container
+  when: rs_status != 'running'
+  block:
+    - name: "Start the container {{ rs_vmid }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ rs_vmid }}/status/start"
+
+    - name: "Started the DNS resolver"
+      ansible.builtin.debug:
+        msg: "Started the DNS resolver (container {{ rs_vmid }})."
+      changed_when: true
+
+- name: Read the container's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ rs_vmid }}/config"
+
+- name: Is it still in its build?
+  ansible.builtin.set_fact:
+    rs_in_build: "{{ pve_data.nameserver | default('') | trim != '127.0.0.1' }}"

@@ -1,0 +1,57 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The gatekeeper's neutral description: its segments (in its module's NIC
+# order), and the input for wait_ready, status and the policy calls. The
+# segments carry their addresses on every call (the module matches forwards
+# and rules to them).
+
+- name: The gatekeeper's segments
+  ansible.builtin.set_fact:
+    gk_segments:
+      - name: wan1
+        role: uplink
+        nic: "{{ gk_manifest.guest.nics.index('uplink') }}"
+        address: dhcp
+      - name: lan1
+        role: management
+        nic: "{{ gk_manifest.guest.nics.index('management') }}"
+        address: "{{ firewall_lan1_fw }}"
+        prefix: "{{ firewall_lan1_prefix }}"
+      - name: transit
+        role: transit
+        nic: "{{ gk_manifest.guest.nics.index('transit') }}"
+        address: "{{ firewall_transit_gk }}"
+        prefix: "{{ firewall_transit_prefix }}"
+        routes:
+          - {network: "{{ firewall_zone2_net }}", via: "{{ firewall_transit_fw }}"}
+
+- name: The gatekeeper's input for the API calls
+  ansible.builtin.set_fact:
+    gk_check_input:
+      firewall:
+        name: "{{ gatekeeper_name }}"
+      segments: "{{ gk_segments }}"
+      api:
+        user: "{{ firewall_module_user }}"
+        key_file: "{{ gatekeeper_api_file }}"
+        certificate_file: "{{ gatekeeper_cert_file }}"
+
+- name: Read the management DNS settings the Midway keeps (T-073)
+  ansible.builtin.slurp:
+    src: "{{ gatekeeper_dns_file }}"
+  register: gk_dns_read
+  failed_when: false
+
+- name: Keep what it holds
+  ansible.builtin.set_fact:
+    gk_dns_kept: "{{ (gk_dns_read.content | b64decode | from_json) if gk_dns_read.content is defined else {} }}"
+
+- name: The management DNS settings (the servers WAN 1 gets by DHCP, unless the Midway set others)
+  ansible.builtin.set_fact:
+    gk_dns:
+      serve: "{{ gatekeeper_dns_serve }}"
+      servers: >-
+        {{ gk_dns_kept.servers if gk_dns_kept is mapping and gk_dns_kept.servers is defined
+        and gk_dns_kept.servers is sequence and gk_dns_kept.servers is not string else [] }}

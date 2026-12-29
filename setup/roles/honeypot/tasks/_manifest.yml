@@ -1,0 +1,97 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Check a honeypot module's manifest (module-contract.md): before a honeypot
+# is made from it, and before an uploaded module is added. The one place that
+# says what a manifest may hold. A failure names the check that didn't pass.
+# In: honeypot_module (its name), hp_manifest (what its manifest.yml holds).
+
+- name: Check the manifest
+  vars:
+    hp_known:
+      top: [name, kind, title, description, version, entry_points, catch_all, forwards, guest, build, internet,
+            logs, logs_retention, ssh_server, ssh_port, health, limits]
+      guest: [type, template, cores, memory, swap, disk_gb, default_name, hostnames, ouis]
+      build: [internet, memory, timeout]
+      health: [tcp_ports, banners, timeout]
+  block:
+    - name: Every field
+      ansible.builtin.assert:
+        that:
+          # Every field is one the core knows: a module made for a newer Funhau5
+          # is refused, not half-used.
+          - hp_manifest | list | difference(hp_known.top) | length == 0
+          - hp_manifest.guest is mapping
+          - hp_manifest.guest | list | difference(hp_known.guest) | length == 0
+          - hp_manifest.build | default({}) is mapping
+          - hp_manifest.build | default({}) | list | difference(hp_known.build) | length == 0
+          - hp_manifest.health is mapping
+          - hp_manifest.health | list | difference(hp_known.health) | length == 0
+          - hp_manifest.name | default('') == honeypot_module
+          # Its version: short and plain, as the runner passes it on.
+          - hp_manifest.version | default('') | string is match('^[A-Za-z0-9.:/_-]{0,64}$')
+          - hp_manifest.kind | default('') == 'honeypot'
+          - "'build' in hp_manifest.entry_points | default([])"
+          - hp_manifest.guest.type | default('') == 'lxc'
+          - hp_manifest.guest.template | default('') is match('^[a-z0-9][a-z0-9.-]*$')
+          - hp_manifest.guest.cores | default(0) | int > 0
+          - hp_manifest.guest.memory | default(0) | int >= 64
+          - hp_manifest.build.memory | default(hp_manifest.guest.memory) | int >= hp_manifest.guest.memory | int
+          - hp_manifest.guest.disk_gb | default(0) | int > 0
+          - hp_manifest.guest.default_name | default('') is match('^[a-z][a-z0-9-]{0,62}$')
+          - hp_manifest.guest.hostnames | default([]) | length > 0
+          - hp_manifest.guest.hostnames | reject('match', '^[a-z][a-z0-9-]{0,62}$') | list | length == 0
+          - hp_manifest.guest.ouis | default([]) | length > 0
+          - hp_manifest.guest.ouis | reject('match', '^[0-9A-F]{2}(:[0-9A-F]{2}){2}$') | list | length == 0
+          - hp_manifest.health.tcp_ports | default([]) | length > 0
+          # Its way in from WAN 2: ports of its own (forwards), the catch-all, or both.
+          - hp_manifest.forwards | default([]) is sequence
+          - hp_manifest.forwards | default([]) is not string
+          - hp_manifest.forwards | default([]) is not mapping
+          - hp_manifest.forwards | default([]) | length > 0 or hp_manifest.catch_all | default(false) | bool
+          - hp_manifest.forwards | default([]) | length <= 20
+          - hp_manifest.forwards | default([]) | reject('mapping') | list | length == 0
+          - hp_manifest.forwards | default([]) | map('list') | flatten | difference(['name', 'protocol', 'port']) | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='name', default='') | map('string')
+            | reject('match', '^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,39}$') | list | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='protocol', default='') | reject('equalto', 'tcp') | list | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='port', default='') | reject('integer') | list | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='port', default=0) | map('int') | reject('ge', 1) | list | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='port', default=0) | map('int') | reject('le', 65535) | list | length == 0
+          - hp_manifest.forwards | default([]) | map(attribute='name', default='') | unique | list | length
+            == hp_manifest.forwards | default([]) | length
+          - hp_manifest.forwards | default([]) | map(attribute='port', default=0) | unique | list | length
+            == hp_manifest.forwards | default([]) | length
+          - (hp_manifest.ssh_port | default(22) | int) not in (hp_manifest.forwards | default([]) | map(attribute='port', default=0) | list)
+          - hp_manifest.logs | default([]) | length > 0
+          - hp_manifest.logs | select('mapping') | selectattr('path', 'defined') | list | length == hp_manifest.logs | length
+          - hp_manifest.logs | map(attribute='path') | reject('match', '^/[A-Za-z0-9._/-]+$') | list | length == 0
+          - hp_manifest.logs | map(attribute='path') | select('search', '(^|/)\.\.(/|$)') | list | length == 0
+          - hp_manifest.logs | selectattr('format', 'defined') | map(attribute='format')
+            | rejectattr('type', 'in', ['regex', 'json']) | list | length == 0
+          # Optional name (event.dataset in exports) and transport (T-066).
+          - hp_manifest.logs | selectattr('name', 'defined') | map(attribute='name') | reject('string') | list | length == 0
+          - hp_manifest.logs | selectattr('name', 'defined') | map(attribute='name') | select('string')
+            | reject('match', '^[a-z0-9][a-z0-9_]{0,31}$') | list | length == 0
+          - hp_manifest.logs | selectattr('name', 'defined') | map(attribute='name') | unique | list | length
+            == hp_manifest.logs | selectattr('name', 'defined') | list | length
+          - hp_manifest.logs | selectattr('transport', 'defined') | map(attribute='transport')
+            | reject('in', ['tcp', 'udp']) | list | length == 0
+          - hp_manifest.internet | default(false) is boolean
+          - hp_manifest.logs_retention.days | default(1) | int > 0
+          - hp_manifest.logs_retention.bytes | default(1) | int > 0
+          - hp_manifest.ssh_server | default('openssh') in ['openssh', 'dropbear']
+          - hp_manifest.ssh_port | default(22) | int >= 1
+          - hp_manifest.ssh_port | default(22) | int <= 65535
+          - (hp_manifest.ssh_port | default(22) | int) not in (hp_manifest.health.tcp_ports | map('int') | list)
+        fail_msg: "The module {{ honeypot_module }}'s manifest is incomplete or malformed."
+        quiet: true
+
+  rescue:
+    - name: Say what is wrong with it
+      ansible.builtin.fail:
+        msg: >-
+          The module {{ honeypot_module }}'s manifest is incomplete or malformed. The check that failed:
+          {{ (ansible_failed_result.assertion | default(ansible_failed_result.msg, true)
+          | default('unknown', true) | string)[:150] }}

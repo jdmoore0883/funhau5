@@ -1,0 +1,86 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): one list of networks from the core as the
+# alias funhau5_<list>, added or brought up to date, then applied. Its
+# description carries a hash of the list, so an unchanged list is left alone.
+# In: opn_alias_list (the list's name), funhau5_input.lists.
+
+- name: "Describe the list {{ opn_alias_list }}"
+  ansible.builtin.set_fact:
+    opn_alias_name: "funhau5_{{ opn_alias_list }}"
+    opn_alias_items: "{{ funhau5_input.lists[opn_alias_list] }}"
+    opn_alias_descr: >-
+      Funhau5 list {{ opn_alias_list }} [{{ (funhau5_input.lists[opn_alias_list] | to_json | hash('sha1'))[:8] }}]
+
+- name: Check the list's name and items
+  ansible.builtin.assert:
+    that:
+      - opn_alias_list is match('^[a-z][a-z0-9_]{0,22}$')
+      - opn_alias_items | reject('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$') | list | length == 0
+    fail_msg: "The list {{ opn_alias_list }} has a bad name or an item that isn't an IPv4 address or network."
+    quiet: true
+
+- name: "Look for the alias {{ opn_alias_name }}"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: firewall/alias/search_item
+    opn_method: POST
+    opn_body:
+      current: 1
+      rowCount: -1
+      searchPhrase: "{{ opn_alias_name }}"
+
+- name: Stop if OPNsense didn't list its aliases
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its aliases (answer {{ opn_status }})."
+  when: opn_status | int != 200
+
+- name: Keep the alias found
+  ansible.builtin.set_fact:
+    opn_alias_have: >-
+      {{ opn_json.rows | default([]) | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', opn_alias_name) | first | default({}) }}
+
+- name: "Add or update the alias {{ opn_alias_name }}"
+  when: opn_alias_have.description | default('') != opn_alias_descr
+  block:
+    - name: Send the alias
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: >-
+          {{ 'firewall/alias/set_item/' ~ opn_alias_have.uuid if opn_alias_have.uuid is defined
+          else 'firewall/alias/add_item' }}
+        opn_method: POST
+        opn_body:
+          alias:
+            enabled: "1"
+            name: "{{ opn_alias_name }}"
+            type: network
+            content: "{{ opn_alias_items | join('\n') }}"
+            description: "{{ opn_alias_descr }}"
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take the alias {{ opn_alias_name }} (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Apply the aliases
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: firewall/alias/reconfigure
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply them
+      ansible.builtin.fail:
+        msg: "The firewall didn't apply its aliases (answer {{ opn_status }})."
+      when: opn_status | int != 200
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_pol_changed: true
+        opn_pol_detail: "{{ opn_pol_detail | default([]) + ['list ' ~ opn_alias_list] }}"

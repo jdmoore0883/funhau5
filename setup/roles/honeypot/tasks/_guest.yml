@@ -1,0 +1,72 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The honeypot on one segment, as Proxmox knows it (Proxmox is the record):
+# the guest tagged funhau5, honeypot and the segment (hp01), its module (the
+# tag that names it, e.g. honeypot_portspoof) and that module's manifest.
+# In: honeypot_segment (HP01 ... HP99), fw_pve (proxmox.yml).
+# Out: hp_guests, hp_on_segment (0 or 1 guests), and when there is one:
+#      hp_vmid, hp_name, hp_node, hp_status, hp_tags, hp_exposed, hp_module,
+#      hp_manifest, hp_addr.
+
+- name: The honeypots there
+  ansible.builtin.include_tasks: _find.yml
+
+- name: The ones on this segment
+  ansible.builtin.set_fact:
+    hp_seg_id: "{{ honeypot_segment | lower }}"
+    hp_on_segment: >-
+      {{ hp_guests | selectattr('tags', 'search', '(^|;)' ~ (honeypot_segment | lower) ~ '(;|$)') | list }}
+
+- name: Stop if there is more than one
+  ansible.builtin.fail:
+    msg: >-
+      More than one honeypot is tagged {{ hp_seg_id }}
+      ({{ hp_on_segment | map(attribute='vmid') | join(', ') }}). Check them in Proxmox.
+  when: hp_on_segment | length > 1
+
+- name: Keep it
+  when: hp_on_segment | length == 1
+  block:
+    - name: Its names, tags and module
+      ansible.builtin.set_fact:
+        hp_vmid: "{{ hp_on_segment[0].vmid | string }}"
+        hp_name: "{{ hp_on_segment[0].name | default('') }}"
+        hp_node: "{{ hp_on_segment[0].node }}"
+        hp_status: "{{ hp_on_segment[0].status | default('unknown') }}"
+        hp_tags: "{{ hp_on_segment[0].tags.split(';') | map('trim') | select | list }}"
+        hp_exposed: "{{ honeypot_exposed_tag in hp_on_segment[0].tags.split(';') }}"
+        hp_modules: "{{ hp_on_segment[0].tags.split(';') | select('match', '^honeypot_[a-z0-9_]+$') | list }}"
+        # HPn is the n-th /30 of the honeypot zone; the guest is its second
+        # address (segment role, segment_zone_base).
+        hp_addr: >-
+          {{ (segment_zone_base.split('.'))[:2] | join('.') }}.{{ hp_off | int // 256 }}.{{ hp_off | int % 256 + 2 }}
+      vars:
+        hp_off: "{{ (honeypot_segment[2:] | int - 1) * 4 }}"
+
+    - name: Stop if its module isn't known
+      ansible.builtin.fail:
+        msg: >-
+          The honeypot {{ hp_name }} ({{ hp_vmid }}) has no module tag (e.g. honeypot_portspoof):
+          it was made before modules were tagged. Delete it and create it again.
+      when: hp_modules | length != 1
+
+    - name: Keep the module
+      ansible.builtin.set_fact:
+        hp_module: "{{ hp_modules[0] }}"
+
+    - name: Look for its manifest
+      ansible.builtin.stat:
+        path: "{{ honeypot_modules_dir }}/{{ hp_module }}/manifest.yml"
+      register: hp_manifest_stat
+
+    - name: Stop if the module isn't installed
+      ansible.builtin.fail:
+        msg: "The module {{ hp_module }} isn't installed ({{ honeypot_modules_dir }})."
+      when: not hp_manifest_stat.stat.exists
+
+    - name: Read its manifest
+      ansible.builtin.include_vars:
+        file: "{{ honeypot_modules_dir }}/{{ hp_module }}/manifest.yml"
+        name: hp_manifest

@@ -1,0 +1,25 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by set_uplink): send one rule's traffic
+# through another gateway (not applied here). Its description, and the hash
+# in it, stay: the next _policy.yml run sees a changed set and replaces it.
+# In: opn_rg_rule (a row of search_rule), opn_up_gw.
+
+- name: "Set the gateway: {{ opn_rg_rule.description }}"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "firewall/filter/set_rule/{{ opn_rg_rule.uuid }}"
+    opn_method: POST
+    opn_body:
+      rule:
+        gateway: "{{ opn_up_gw }}"
+
+- name: Stop if OPNsense didn't take it
+  ansible.builtin.fail:
+    msg: >-
+      The WAN has its address, but the firewall didn't move the rule "{{ opn_rg_rule.description }}"
+      to {{ opn_up_gw }} (answer {{ opn_status }}):
+      {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}. Try again.
+  when: opn_status | int != 200 or opn_json.result | default('') != 'saved'

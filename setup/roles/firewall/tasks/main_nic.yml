@@ -1,0 +1,174 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# This VM's network card on the LAN 1 bridge (the next free netN), set up
+# inside the VM: a fixed address, a standby default route and the management
+# DNS through the gatekeeper (used once closing the back gate unplugs
+# the first NIC, T-094), and replies from that address sent back to the gatekeeper (policy
+# routing), so connections forwarded through WAN 1 return the way they came.
+# The first NIC stays.
+
+- name: Read this VM's config
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+
+- name: Find this VM's NIC on the LAN 1 bridge
+  ansible.builtin.set_fact:
+    fw_self_cfg: "{{ pve_data }}"
+    fw_main_nic: >-
+      {{ (pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$')
+      | selectattr('value', 'search', 'bridge=' ~ fw_lan1_bridge ~ '(,|$)')
+      | map(attribute='key') | first | default('')) if fw_lan1_bridge != '' else '' }}
+
+- name: "Dry run: this VM's LAN 1 NIC"
+  ansible.builtin.debug:
+    msg: "{{ ('Would add a NIC on the LAN 1 bridge to this VM, address ' ~ firewall_lan1_main)
+      if fw_main_nic == '' else ('LAN 1 NIC: ' ~ fw_main_nic) }}"
+  changed_when: fw_main_nic == ''
+  when: ansible_check_mode
+
+- name: Decide whether to add the NIC
+  ansible.builtin.set_fact:
+    fw_add_nic: "{{ fw_main_nic == '' and not ansible_check_mode }}"
+
+- name: Add a NIC on the LAN 1 bridge to this VM
+  when: fw_add_nic | bool
+  block:
+    - name: Pick the next free NIC slot
+      ansible.builtin.set_fact:
+        fw_main_nic: >-
+          {{ range(1, 32) | map('string') | map('regex_replace', '^', 'net')
+          | reject('in', fw_self_cfg.keys() | list) | first }}
+
+    # Before the call: a hot-plug that fails can leave the NIC as a pending
+    # change, which the undo must remove too.
+    - name: Remember that this run added it
+      ansible.builtin.set_fact:
+        fw_created_nic: "{{ fw_main_nic }}"
+
+    - name: Add the NIC
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+        pve_form:
+          "{{ {fw_main_nic: 'virtio,bridge=' ~ fw_lan1_bridge} }}"
+
+    - name: Read this VM's config again
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+
+    - name: Keep the new config
+      ansible.builtin.set_fact:
+        fw_self_cfg: "{{ pve_data }}"
+
+- name: Set up the LAN 1 NIC inside this VM
+  when: not ansible_check_mode
+  block:
+    - name: Read the NIC's MAC
+      ansible.builtin.set_fact:
+        fw_main_mac: "{{ fw_self_cfg[fw_main_nic] | regex_findall('^[a-z0-9]+=([0-9A-Fa-f:]{17})') | first | default('') | lower }}"
+
+    - name: Find the NIC in this VM (it may take a moment to show up)
+      ansible.builtin.shell:
+        cmd: grep -lix -- "$MAC" /sys/class/net/*/address
+      environment:
+        MAC: "{{ fw_main_mac }}"
+      register: fw_main_if
+      until: fw_main_if.rc == 0
+      retries: 30
+      delay: 1
+      changed_when: false
+      failed_when: false
+
+    - name: Stop if the NIC didn't show up
+      ansible.builtin.fail:
+        msg: >-
+          The new network card ({{ fw_main_mac }}) didn't show up in this VM. Reboot it, then press
+          Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: fw_main_if.rc != 0
+
+    - name: Keep the NIC's name
+      ansible.builtin.set_fact:
+        fw_main_ifname: "{{ fw_main_if.stdout_lines[0].split('/')[-2] }}"
+
+    - name: See how this VM's network is managed
+      ansible.builtin.command: systemctl is-active systemd-networkd
+      register: fw_networkd
+      changed_when: false
+      failed_when: false
+
+    - name: Look for ifupdown
+      ansible.builtin.stat:
+        path: /etc/network/interfaces
+      register: fw_ifupdown
+
+    - name: Stop if it is neither systemd-networkd nor ifupdown
+      ansible.builtin.fail:
+        msg: Can't tell how this VM's network is managed (neither systemd-networkd nor ifupdown).
+      when: fw_networkd.stdout != 'active' and not fw_ifupdown.stat.exists
+
+    - name: Write the LAN 1 settings (systemd-networkd)
+      ansible.builtin.template:
+        src: lan1.network.j2
+        dest: "{{ firewall_lan1_networkd }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: fw_lan1_file
+      when: fw_networkd.stdout == 'active'
+
+    - name: Write the LAN 1 settings (ifupdown)
+      ansible.builtin.template:
+        src: lan1-ifupdown.j2
+        dest: "{{ firewall_lan1_ifupdown }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: fw_lan1_file_ifupdown
+      when: fw_networkd.stdout != 'active'
+
+    - name: Look at the NIC's addresses
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, "{{ fw_main_ifname }}"]
+      register: fw_main_addr
+      changed_when: false
+
+    - name: Bring the NIC up (systemd-networkd)
+      ansible.builtin.shell:
+        cmd: networkctl reload && networkctl reconfigure "$IFNAME"
+      environment:
+        IFNAME: "{{ fw_main_ifname }}"
+      changed_when: true
+      when:
+        - fw_networkd.stdout == 'active'
+        - fw_lan1_file is changed or (' ' ~ firewall_lan1_main ~ '/') not in fw_main_addr.stdout
+
+    - name: Bring the NIC up (ifupdown)
+      ansible.builtin.command:
+        argv: [ifup, "{{ fw_main_ifname }}"]
+      changed_when: true
+      failed_when: false
+      when:
+        - fw_networkd.stdout != 'active'
+        - fw_lan1_file_ifupdown is changed or (' ' ~ firewall_lan1_main ~ '/') not in fw_main_addr.stdout
+
+    - name: Wait for the LAN 1 address
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, "{{ fw_main_ifname }}"]
+      register: fw_main_addr
+      until: (' ' ~ firewall_lan1_main ~ '/') in fw_main_addr.stdout
+      retries: 20
+      delay: 1
+      changed_when: false
+      failed_when: false
+
+    - name: Stop if the NIC didn't get its address
+      ansible.builtin.fail:
+        msg: "{{ fw_main_ifname }} didn't get {{ firewall_lan1_main }}. Details are in the log."
+      when: (' ' ~ firewall_lan1_main ~ '/') not in fw_main_addr.stdout

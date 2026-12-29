@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""Writes dnsdist's query log (dnstap) as JSON lines, one per lookup.
+
+Listens on a local socket for dnsdist's second dnstap feed (the first goes
+to fstrm_capture, the full record). Each query is paired with its reply and
+written to one file, which the main server streams:
+
+    {"time": 1765800000.123, "src": "198.18.0.2", "sport": 40000,
+     "name": "example.com", "type": "A", "result": "NOERROR",
+     "answers": ["A 192.0.2.1"], "more": 0, "dropped": false}
+
+    result   the reply's code; "NOREPLY" if none came within REPLY_SECONDS;
+             "MALFORMED" if the message couldn't be read
+    answers  the answer section, as text; more counts those left out to keep
+             the line under LINE_MAX bytes
+    dropped  the reply never reached the honeypot (its access is off)
+
+The file is rotated by size: moved to <file>.1 (replacing the last one),
+never truncated, so the stream can finish the old one.
+
+Everything received came from honeypots or the internet: it is only parsed
+(dnspython) and written as ASCII JSON; one bad message costs one line.
+"""
+
+import argparse
+import contextlib
+import ipaddress
+import json
+import os
+import select
+import socket
+import struct
+import sys
+import time
+from collections import OrderedDict
+
+import dns.exception
+import dns.flags
+import dns.message
+import dns.rcode
+import dns.rdatatype
+
+CONTENT_TYPE = b"protobuf:dnstap.Dnstap"
+ACCEPT, START, STOP, READY, FINISH = 1, 2, 3, 4, 5
+CLIENT_QUERY, CLIENT_RESPONSE = 5, 6
+FRAME_MAX = 256 * 1024
+CONTROL_MAX = 512
+CLIENTS_MAX = 8
+PENDING_MAX = 5000
+REPLY_SECONDS = 10.0
+# Under the main server's parser's limit (4096).
+LINE_MAX = 4000
+ANSWER_MAX = 1000
+ROTATE_BYTES = 32 * 1024 * 1024
+
+
+class BadData(Exception):
+    """Bytes that aren't what they should be."""
+
+
+# Frame Streams ---------------------------------------------------------------
+
+
+def control(kind):
+    """A control frame of this kind, with the content type."""
+    body = struct.pack("!III", kind, 1, len(CONTENT_TYPE)) + CONTENT_TYPE
+    if kind == FINISH:
+        body = struct.pack("!I", kind)
+    return struct.pack("!II", 0, len(body)) + body
+
+
+class Frames:
+    """One connection's bytes, cut into frames."""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def feed(self, data):
+        """Yields ("control", kind) and ("data", payload)."""
+        self.buf += data
+        while len(self.buf) >= 4:
+            size = struct.unpack_from("!I", self.buf)[0]
+            if size:
+                if size > FRAME_MAX:
+                    raise BadData("frame too long")
+                if len(self.buf) < 4 + size:
+                    return
+                payload = bytes(self.buf[4 : 4 + size])
+                del self.buf[: 4 + size]
+                yield "data", payload
+                continue
+            if len(self.buf) < 8:
+                return
+            size = struct.unpack_from("!I", self.buf, 4)[0]
+            if not 4 <= size <= CONTROL_MAX:
+                raise BadData("bad control frame")
+            if len(self.buf) < 8 + size:
+                return
+            kind = struct.unpack_from("!I", self.buf, 8)[0]
+            del self.buf[: 8 + size]
+            yield "control", kind
+
+
+# dnstap (protobuf) -----------------------------------------------------------
+
+
+def varint(data, pos):
+    value = shift = 0
+    while True:
+        if pos >= len(data) or shift > 63:
+            raise BadData("bad number")
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, pos
+        shift += 7
+
+
+def fields(data):
+    """A protobuf message's fields: {number: value}, the last one wins."""
+    out = {}
+    pos = 0
+    while pos < len(data):
+        key, pos = varint(data, pos)
+        wire = key & 7
+        if wire == 0:
+            value, pos = varint(data, pos)
+        else:
+            if wire == 2:
+                size, pos = varint(data, pos)
+            elif wire in (1, 5):
+                size = 8 if wire == 1 else 4
+            else:
+                raise BadData("bad field")
+            if pos + size > len(data):
+                raise BadData("field cut short")
+            value = data[pos : pos + size]
+            pos += size
+            if wire != 2:
+                value = int.from_bytes(value, "little")
+        out[key >> 3] = value
+    return out
+
+
+def read_dnstap(payload):
+    """The parts of one dnstap message used here, or None (another kind)."""
+    outer = fields(payload)
+    inner = outer.get(14)
+    if not isinstance(inner, bytes):
+        raise BadData("no message")
+    m = fields(inner)
+    kind = m.get(1)
+    if kind not in (CLIENT_QUERY, CLIENT_RESPONSE):
+        return None
+    reply = kind == CLIENT_RESPONSE
+    wire = m.get(14 if reply else 10)
+    addr = m.get(4)
+    if not isinstance(wire, bytes) or not isinstance(addr, bytes):
+        raise BadData("no DNS message or address")
+    try:
+        src = str(ipaddress.ip_address(addr))
+    except ValueError:
+        raise BadData("bad address") from None
+    return {
+        "reply": reply,
+        "src": src,
+        "sport": number(m.get(6)),
+        "time": number(m.get(8)) + number(m.get(9)) / 1e9,
+        "wire": wire,
+        "dropped": outer.get(3) == b"dropped",
+    }
+
+
+def number(value):
+    return value if isinstance(value, int) else 0
+
+
+# DNS -------------------------------------------------------------------------
+
+
+def read_dns(wire):
+    """(id, name, type, code, answers) of one DNS message.
+
+    The name is lower case without its last dot ("." for the root)."""
+    try:
+        msg = dns.message.from_wire(wire, ignore_trailing=True, raise_on_truncation=False)
+        if not msg.question:
+            raise BadData("no question")
+        q = msg.question[0]
+        name = q.name.to_text(omit_final_dot=True).lower() or "."
+        code = dns.rcode.to_text(msg.rcode())
+        answers = []
+        if msg.flags & dns.flags.QR:
+            for rrset in msg.answer:
+                kind = dns.rdatatype.to_text(rrset.rdtype)
+                answers += [f"{kind} {rdata.to_text()}" for rdata in rrset]
+        return msg.id, name, dns.rdatatype.to_text(q.rdtype), code, answers
+    except BadData:
+        raise
+    # dnspython's own errors, and whatever a hostile message may yet trigger
+    # in it: this program must outlive any of them.
+    except (dns.exception.DNSException, ValueError, LookupError, TypeError, struct.error) as e:
+        raise BadData(f"bad DNS message: {type(e).__name__}") from None
+
+
+# Lookups ---------------------------------------------------------------------
+
+
+def line_of(entry):
+    """One entry as a JSON line under LINE_MAX bytes: answers go first."""
+    entry = dict(entry)
+    answers = entry["answers"]
+    kept = []
+    entry["answers"] = kept
+    entry["more"] = len(answers)
+    # ", " and the quotes around each answer; the counter only gets shorter.
+    room = LINE_MAX - len(json.dumps(entry)) - 1
+    for text in answers:
+        if len(text) > ANSWER_MAX:
+            text = text[:ANSWER_MAX] + "..."
+        cost = len(json.dumps(text)) + 2
+        if cost > room:
+            break
+        kept.append(text)
+        room -= cost
+    entry["more"] = len(answers) - len(kept)
+    return json.dumps(entry).encode("ascii") + b"\n"
+
+
+class Lookups:
+    """Pairs queries with their replies; write(line) gets each lookup once."""
+
+    def __init__(self, write, clock=time.monotonic):
+        self.write = write
+        self.clock = clock
+        self.pending = OrderedDict()  # key -> (entry, when), oldest first
+
+    def add(self, payload):
+        tap = read_dnstap(payload)
+        if tap is None:
+            return
+        entry = {
+            "time": round(tap["time"] or time.time(), 3),
+            "src": tap["src"],
+            "sport": tap["sport"],
+            "name": None,
+            "type": None,
+            "result": "MALFORMED",
+            "answers": [],
+            "dropped": tap["dropped"],
+        }
+        try:
+            msg_id, name, kind, code, answers = read_dns(tap["wire"])
+        except BadData:
+            self.write(line_of(entry))
+            return
+        entry.update(name=name, type=kind)
+        key = (tap["src"], tap["sport"], msg_id, name, kind)
+        if tap["reply"]:
+            asked = self.pending.pop(key, None)
+            if asked:
+                entry["time"] = asked[0]["time"]
+            entry.update(result=code, answers=answers)
+            self.write(line_of(entry))
+            return
+        # The same query again before its reply (a retry): one lookup.
+        if key in self.pending:
+            return
+        entry["result"] = "NOREPLY"
+        self.pending[key] = (entry, self.clock())
+        while len(self.pending) > PENDING_MAX:
+            self._give_up()
+
+    def _give_up(self):
+        _, (entry, _) = self.pending.popitem(last=False)
+        self.write(line_of(entry))
+
+    def expire(self, everything=False):
+        limit = self.clock() - REPLY_SECONDS
+        while self.pending:
+            _, when = next(iter(self.pending.values()))
+            if not everything and when > limit:
+                break
+            self._give_up()
+
+
+class Log:
+    """The file: whole lines only, rotated by size."""
+
+    def __init__(self, path, rotate=ROTATE_BYTES):
+        self.path = path
+        self.rotate = rotate
+        self.fd = None
+        self.open()
+
+    def open(self):
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        self.fd = os.open(self.path, flags, 0o640)
+        self.size = os.fstat(self.fd).st_size
+        if self.size:
+            # A line cut short by a crash or a full disk ends here.
+            os.lseek(self.fd, -1, os.SEEK_END)
+            if os.read(self.fd, 1) != b"\n":
+                self.size += os.write(self.fd, b"\n")
+
+    def write(self, line):
+        if self.size and self.size + len(line) > self.rotate:
+            os.close(self.fd)
+            os.replace(self.path, self.path + ".1")
+            self.open()
+        done = os.write(self.fd, line)
+        self.size += done
+        if done < len(line):
+            raise OSError("the disk is full")
+
+
+# The socket ------------------------------------------------------------------
+
+
+class Server:
+    def __init__(self, sock, lookups):
+        self.sock = sock
+        self.lookups = lookups
+        self.clients = {}
+
+    def step(self, timeout=1.0):
+        ready, _, _ = select.select([self.sock, *self.clients], [], [], timeout)
+        for s in ready:
+            if s is self.sock:
+                client, _ = s.accept()
+                if len(self.clients) >= CLIENTS_MAX:
+                    client.close()
+                    continue
+                client.settimeout(5)
+                self.clients[client] = Frames()
+                continue
+            try:
+                data = s.recv(65536)
+                keep = bool(data) and self.take(s, data)
+            except (BadData, TimeoutError, ConnectionError) as e:
+                print(f"dnslog: connection closed: {e}", file=sys.stderr)
+                keep = False
+            if not keep:
+                del self.clients[s]
+                s.close()
+        self.lookups.expire()
+
+    def take(self, client, data):
+        for what, value in self.clients[client].feed(data):
+            if what == "data":
+                # One bad message is skipped, the connection goes on.
+                with contextlib.suppress(BadData):
+                    self.lookups.add(value)
+            elif value == READY:
+                client.sendall(control(ACCEPT))
+            elif value == STOP:
+                client.sendall(control(FINISH))
+                return False
+        return True
+
+
+def listen(path):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    os.chmod(path, 0o660)
+    sock.listen(CLIENTS_MAX)
+    return sock
+
+
+def main():
+    p = argparse.ArgumentParser(description="Writes dnsdist's dnstap feed as JSON lines.")
+    p.add_argument("--socket", required=True)
+    p.add_argument("--file", required=True)
+    args = p.parse_args()
+    server = Server(listen(args.socket), Lookups(Log(args.file).write))
+    while True:
+        server.step()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

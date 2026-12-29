@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-setup: setup from a shell, as root: the way out if the Midway can't
+# run it.
+#
+#   funhau5-setup --status            the Midway's setup queue, section by section
+#   funhau5-setup SECTION[,SECTION]   run these sections now (setup.sh --tags)
+#   funhau5-setup --all               run every section now, then have the
+#                                     Midway build and start Portspoof
+#   funhau5-setup --retry             have the Midway try a stopped section again
+#
+# Sections run from here don't change the Midway's queue (--all replaces it
+# with the opening act): after fixing what stopped it, --retry hands it back
+# to the Midway. Installed by the base section; the setup itself is in
+# /opt/funhau5/src/setup.
+
+set -Eeuo pipefail
+export LC_ALL=C.UTF-8
+
+readonly SETUP=/opt/funhau5/src/setup/setup.sh
+readonly DATABASE=/var/lib/funhau5/midway/funhau5.db
+readonly QUEUE_DIR=/var/lib/funhau5/setup
+readonly VERSION_FILE=/opt/funhau5/src/setup/VERSION
+
+die() {
+  printf 'funhau5-setup: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '5,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+status() {
+  [[ -f $DATABASE ]] || die "no Midway database yet ($DATABASE)."
+  python3 - "$DATABASE" <<'EOF'
+import sqlite3, sys, time
+con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+try:
+    rows = con.execute(
+        "SELECT position, section, state, attempts, next_try, message FROM setup ORDER BY position"
+    ).fetchall()
+except sqlite3.OperationalError:
+    sys.exit("The Midway has no setup queue yet.")
+if not rows:
+    sys.exit("The Midway has no setup queue.")
+for position, section, state, attempts, next_try, message in rows:
+    when = ""
+    if state == "waiting" and next_try and next_try > time.time():
+        when = f", next try in {int(next_try - time.time()) // 60 + 1} min"
+    tries = f", {attempts} failed {'try' if attempts == 1 else 'tries'}" if attempts else ""
+    print(f"{position}. {section:9} {state}{tries}{when}")
+    if message and state != "done":
+        print(f"   {message}")
+EOF
+}
+
+retry() {
+  [[ -f $DATABASE ]] || die "no Midway database yet ($DATABASE)."
+  python3 - "$DATABASE" <<'EOF'
+import sqlite3, sys, time
+con = sqlite3.connect(sys.argv[1], timeout=10, isolation_level=None)
+cur = con.execute(
+    "UPDATE setup SET state = 'waiting', attempts = 0, next_try = ?, resume = 0,"
+    " message = 'Asked to try again (funhau5-setup)', updated = ? WHERE state = 'failed'",
+    (time.time(), time.time()),
+)
+print("The Midway tries it again." if cur.rowcount else "Nothing has stopped.")
+EOF
+}
+
+# The opening act (Portspoof built and started) isn't a section of setup.sh:
+# the Midway's job worker takes it, from a queue of its own.
+queue_opening_act() {
+  local id tmp
+  id="$(tr -d '[:space:]' <"$VERSION_FILE")-all-$(date -u +%Y%m%dT%H%M%SZ)"
+  install -d -m 0755 "$QUEUE_DIR"
+  tmp=$(mktemp "$QUEUE_DIR/.queue.XXXXXX")
+  printf '{"id": "%s", "sections": ["portspoof"]}\n' "$id" >"$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$QUEUE_DIR/queue.json"
+  echo "The Midway builds and starts Portspoof next: funhau5-setup --status."
+}
+
+main() {
+  ((EUID == 0)) || die "run it as root (sudo funhau5-setup ...)."
+  case ${1:-} in
+    --status) status ;;
+    --retry) retry ;;
+    --all)
+      [[ -f $SETUP ]] || die "no setup in $SETUP."
+      bash "$SETUP"
+      queue_opening_act
+      ;;
+    -h | --help | "") usage ;;
+    *)
+      [[ $1 =~ ^[a-z,]+$ && $# -eq 1 ]] || {
+        usage >&2
+        exit 2
+      }
+      [[ -f $SETUP ]] || die "no setup in $SETUP."
+      bash "$SETUP" --tags "$1"
+      ;;
+  esac
+}
+
+main "$@"

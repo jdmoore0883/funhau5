@@ -1,0 +1,64 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Reach Proxmox on LAN 1 (T-094): Stage 1 recorded the host's address on the
+# host's own bridge, which closing the back gate takes away. Once this VM has its LAN 1
+# NIC, the host's LAN 1 address takes its place in both token files (this
+# section's and the Midway's read-only one), after checking that the host
+# presents the same certificate there. The desktop's Proxmox bookmark reads
+# the same file. Back gate open or closed, the host keeps its LAN 1 address.
+
+- name: Look at the Proxmox certificate on LAN 1
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      openssl s_client -connect "$PVE_ADDR" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+    executable: /bin/bash
+  environment:
+    PVE_ADDR: "{{ firewall_lan1_host }}:{{ fw_pve.PVE_PORT }}"
+  register: fw_pve_lan1_fp
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: fw_pve.PVE_HOST != firewall_lan1_host
+
+- name: Stop if Proxmox doesn't answer on LAN 1 with Stage 1's certificate
+  ansible.builtin.fail:
+    msg: >-
+      The Proxmox host doesn't present the certificate Stage 1 recorded at {{ firewall_lan1_host }}
+      (found {{ fw_pve_lan1_fp.stdout | default('') | regex_replace('^.*=', '') or 'no answer' }}),
+      so the main server keeps reaching it at {{ fw_pve.PVE_HOST }}. Check the LAN 1 bridge's address
+      on the host, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+  when:
+    - fw_pve.PVE_HOST != firewall_lan1_host
+    - (fw_pve_lan1_fp.stdout | default('') | regex_replace('^.*=', '') | upper) != (fw_pve.PVE_FINGERPRINT | upper)
+
+- name: Find the token files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ [firewall_pve_file] + firewall_pve_readonly_files }}"
+  register: fw_pve_token_files
+
+- name: Point the token files at the host on LAN 1
+  ansible.builtin.lineinfile:
+    path: "{{ item.item }}"
+    regexp: '^PVE_HOST='
+    line: "PVE_HOST={{ firewall_lan1_host }}"
+    firstmatch: true
+  loop: "{{ fw_pve_token_files.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode
+
+- name: "Proxmox on LAN 1"
+  ansible.builtin.debug:
+    msg: "The main server now reaches Proxmox at {{ firewall_lan1_host }} (was {{ fw_pve.PVE_HOST }})."
+  changed_when: true
+  when: fw_pve.PVE_HOST != firewall_lan1_host and not ansible_check_mode
+
+# Connect again at the new address: the certificate check, the pin and the
+# way calls are made (uri or curl) are worked out afresh.
+- name: Connect to Proxmox on LAN 1
+  ansible.builtin.include_tasks: proxmox.yml
+  when: fw_pve.PVE_HOST != firewall_lan1_host and not ansible_check_mode

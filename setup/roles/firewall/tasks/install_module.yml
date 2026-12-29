@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Install one firewall module from the bundle, root-owned and read-only to
+# its user (module-contract.md), remove files the bundle no longer has, and
+# read its manifest. In: im_module. Out: im_manifest.
+
+- name: "Install the module {{ im_module }} (root-owned, read-only to its user)"
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/roles/{{ im_module }}/"
+    dest: "{{ firewall_modules_dir }}/{{ im_module }}/"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+    directory_mode: "0755"
+
+- name: List the module's files in the bundle
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/roles/{{ im_module }}"
+    recurse: true
+    file_type: any
+  register: im_src
+  check_mode: false
+
+- name: List the installed module's files
+  ansible.builtin.find:
+    paths: "{{ firewall_modules_dir }}/{{ im_module }}"
+    recurse: true
+    file_type: any
+  register: im_dest
+  check_mode: false
+
+- name: Remove installed module files the bundle no longer has
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ im_dest.files | map(attribute='path')
+    | map('regex_replace', '^' ~ (firewall_modules_dir ~ '/' ~ im_module) | regex_escape, '')
+    | difference(im_src.files | map(attribute='path')
+    | map('regex_replace', '^' ~ (playbook_dir ~ '/roles/' ~ im_module) | regex_escape, ''))
+    | map('regex_replace', '^', firewall_modules_dir ~ '/' ~ im_module) | list }}
+
+- name: Read the module's manifest (the bundle's copy, also there in a dry run)
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/roles/{{ im_module }}/manifest.yml"
+    name: im_manifest
+
+- name: Install what the module needs
+  ansible.builtin.apt:
+    name: "{{ im_manifest.packages }}"
+    install_recommends: false
+    lock_timeout: "{{ firewall_apt_lock_timeout }}"
+  when: im_manifest.packages | default([]) | length > 0

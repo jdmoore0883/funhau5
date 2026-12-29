@@ -1,0 +1,45 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Wait until the firewall answers: the module's wait_ready makes one check
+# per call, the core calls it again until it is ready, it reports something
+# fatal, or the manifest's time is up. Used after the first boot and after
+# every restart the module asks for. In: fw_wait_dir (holds input.yml);
+# optional wa_module, wa_manifest, wa_what, wa_id (the gatekeeper's, else the
+# firewall's).
+
+- name: >-
+    Wait for the {{ wa_what | default('firewall') }} to answer (up to
+    {{ ((wa_manifest | default(fw_manifest)).ready.timeout / 60) | int }} minutes;
+    each retry below is one check)
+  ansible.builtin.command:
+    argv: ["{{ firewall_runner }}", "{{ wa_module | default(firewall_module) }}", wait_ready, "{{ fw_wait_dir }}"]
+  environment:
+    FUNHAU5_LOG: "{{ funhau5_log | default('') }}"
+  register: fw_wait
+  until: >-
+    fw_wait.rc == 0 and
+    (((fw_wait.stdout | from_yaml | default({}, true)).ready | default(false) | bool)
+    or ((fw_wait.stdout | from_yaml | default({}, true)).fatal | default('') | length > 0))
+  retries: "{{ ((wa_manifest | default(fw_manifest)).ready.timeout / (wa_manifest | default(fw_manifest)).ready.interval) | int }}"
+  delay: "{{ (wa_manifest | default(fw_manifest)).ready.interval }}"
+  changed_when: false
+  failed_when: false
+
+- name: Read the last check
+  ansible.builtin.set_fact:
+    fw_ready: "{{ fw_wait.stdout | from_yaml | default({}, true) if fw_wait.rc == 0 else {} }}"
+
+- name: Stop if the firewall reported a problem
+  ansible.builtin.fail:
+    msg: "The {{ wa_what | default('firewall') }} answered, but: {{ fw_ready.fatal }}"
+  when: fw_ready.fatal | default('') | length > 0
+
+- name: Stop if the firewall didn't answer in time
+  ansible.builtin.fail:
+    msg: >-
+      The {{ wa_what | default('firewall') }} didn't answer within
+      {{ ((wa_manifest | default(fw_manifest)).ready.timeout / 60) | int }} minutes
+      ({{ wa_id | default('VM ' ~ fw_vmid) }}). {{ fw_ready.detail | default(fw_wait.stderr | default('')) }}
+  when: not (fw_ready.ready | default(false) | bool)

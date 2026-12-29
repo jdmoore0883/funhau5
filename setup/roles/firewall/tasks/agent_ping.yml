@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One ping of the firewall's guest agent through Proxmox (agent.yml's loop).
+# In: fw_agent_try. Out: fw_agent_up.
+#
+# Ansible decides which repeats of a looped include run before the first one
+# does, so the loop's own "when" can't end it early: each repeat checks for
+# itself and, once fw_agent_up is set, does nothing (no call, no pause).
+
+- name: Look once more, if still needed
+  when: not fw_agent_up | default(false) | bool
+  block:
+    - name: "Wait a moment before asking again ({{ fw_agent_try }})"
+      ansible.builtin.pause:
+        seconds: 5
+      when: fw_agent_try | int > 0
+
+    - name: Ping the guest agent
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/agent/ping"
+        pve_allow_fail: true
+
+    - name: Did it answer?
+      ansible.builtin.set_fact:
+        fw_agent_up: "{{ fw_pve_status | int >= 200 and fw_pve_status | int <= 299 }}"

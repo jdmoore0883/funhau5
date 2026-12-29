@@ -1,0 +1,6 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The blocklists a name is on (blocklists.Matcher), highest priority first. #}
+{%- macro flags(lists) -%}
+{%- if lists %}<div class="flags">{% for l in lists %}<span class="pill pill-flag flag-{{ l.color }}">{{ l.name }}</span>{% endfor %}</div>{% endif %}
+{%- endmacro %}

@@ -1,0 +1,269 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): put one segment's rules from the core into
+# OPNsense, in the core's order (first match wins).
+# In:  opn_pol_seg (the segment's name), funhau5_input with segments (name,
+#      nic), lists and rules (the neutral description, module-contract.md).
+# Out: opn_pol_changed, opn_pol_detail.
+#
+# How the neutral words become OPNsense rules:
+#   - every rule is an inbound rule on the segment's interface (quick);
+#   - from/to: any; an address or network; a segment name (its network);
+#     list:<name> (a list of networks becomes the alias funhau5_<name>; a
+#     list of segment names becomes each one's address and network); a
+#     leading "!" negates a single value;
+#   - via: <segment> sends the traffic through that segment's gateway and
+#     tags it VIA_<SEGMENT>; one more rule per other uplink blocks anything
+#     with that tag going out there, so if that gateway is down nothing falls
+#     back to another WAN (group "Funhau5 EGRESS", shared by every segment:
+#     always there for the honeypots' uplink, whatever this call's rules say);
+#     the segment's network
+#     is translated to that uplink's address (source NAT, hybrid mode:
+#     _snat.yml);
+#   - redirect: the matching traffic goes to redirect_to instead (an IPv4
+#     address; same port), wherever it was meant to go: a port forward on
+#     the segment's interface (group "Funhau5 <SEGMENT>" in the port
+#     forwards), plus a filter rule at the rule's place letting it reach
+#     redirect_to. The source isn't rewritten; replies look as if they came
+#     from the address asked.
+# Rules this module made carry "Funhau5 <SEGMENT> <nn> [<hash>]: <name>" as
+# their description; the hash covers the whole set, so a set that hasn't
+# changed is left alone, and a changed set is replaced as a whole.
+
+- name: OPNsense's interfaces
+  ansible.builtin.include_tasks: _interfaces.yml
+
+- name: Keep each segment's interface
+  ansible.builtin.set_fact:
+    opn_seg_devs: >-
+      {{ dict(funhau5_input.segments | map(attribute='name')
+      | zip(funhau5_input.segments | map(attribute='nic') | map('int') | map('string') | map('regex_replace', '^', 'vtnet'))) }}
+
+- name: Keep each segment's OPNsense name (lan, wan, optN)
+  ansible.builtin.set_fact:
+    opn_seg_idents: >-
+      {{ dict(opn_seg_devs | dict2items | selectattr('value', 'in', opn_ifs.keys() | list) | map(attribute='key')
+      | zip(opn_seg_devs | dict2items | selectattr('value', 'in', opn_ifs.keys() | list) | map(attribute='value')
+      | map('extract', opn_ifs) | map(attribute='identifier'))) }}
+
+- name: Stop if the segment has no interface yet
+  ansible.builtin.fail:
+    msg: "Segment {{ opn_pol_seg }} has no interface on the firewall yet (add_segment first)."
+  when: opn_pol_seg not in opn_seg_idents
+
+- name: Keep the gateways the rules send traffic through
+  ansible.builtin.set_fact:
+    opn_pol_vias: >-
+      {{ funhau5_input.rules | default({}) | dict2items | map(attribute='value') | flatten
+      | selectattr('via', 'defined') | map(attribute='via') | unique | list }}
+
+- name: Find the gateways
+  when: opn_pol_vias | length > 0
+  block:
+    - name: Ask OPNsense for its gateways
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: routes/gateway/status
+
+    - name: Keep the gateways' names
+      ansible.builtin.set_fact:
+        opn_gw_names: "{{ opn_json['items'] | default([]) | map(attribute='name') | list }}"
+
+    - name: Match each segment to its gateway
+      ansible.builtin.set_fact:
+        opn_gw_out: "{{ opn_gw_text }}"
+      vars:
+        # OPNsense's own gateway with DHCP, set_uplink's with a static address.
+        opn_gw_text: |-
+          {%- set ns = namespace(out={}) -%}
+          {%- for via in opn_pol_vias -%}
+          {%- set i = opn_ifs[opn_seg_devs[via]] -%}
+          {%- set ns.out = ns.out | combine({via: i.description | upper
+            ~ ('_STATIC' if i.link_type | default('', true) == 'static' else '_DHCP')}) -%}
+          {%- endfor -%}
+          JSON:{{ ns.out | to_json }}
+
+    - name: Keep them
+      ansible.builtin.set_fact:
+        opn_gw: "{{ opn_gw_out[5:] | from_json }}"
+
+    - name: Stop if a gateway isn't there
+      ansible.builtin.fail:
+        msg: >-
+          No gateway {{ item.value }} for segment {{ item.key }} on the firewall
+          (it has: {{ opn_gw_names | join(', ') | default('none', true) }}).
+      loop: "{{ opn_gw | dict2items }}"
+      when: item.value not in opn_gw_names
+
+- name: Translate the core's rules
+  ansible.builtin.set_fact:
+    opn_pol_out: "{{ opn_pol_text }}"
+  vars:
+    opn_lists: "{{ funhau5_input.lists | default({}) }}"
+    opn_segnames: "{{ opn_seg_idents.keys() | list }}"
+    opn_pol_text: |-
+      {%- set ns = namespace(out=[], nat=[], err=[]) -%}
+      {%- set ident = opn_seg_idents[opn_pol_seg] -%}
+      {%- for r in funhau5_input.rules[opn_pol_seg] | default([]) -%}
+      {%- set ep = namespace(src=[], srcneg=false, dst=[], dstneg=false) -%}
+      {%- for side in ['from', 'to'] -%}
+      {%- set raw = (r[side] | default('any')) | string -%}
+      {%- set neg = raw.startswith('!') -%}
+      {%- set v = raw[1:] if neg else raw -%}
+      {%- set ex = namespace(v=[]) -%}
+      {%- if v == 'any' -%}
+      {%- set ex.v = ['any'] -%}
+      {%- elif v.startswith('list:') -%}
+      {%- set items = opn_lists[v[5:]] | default([]) -%}
+      {%- if items | length == 0 -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": list ' ~ v[5:] ~ ' is empty or missing'] -%}
+      {%- elif items | reject('in', opn_segnames) | list | length == 0 -%}
+      {%- for s in items -%}{%- set ex.v = ex.v + [opn_seg_idents[s] ~ 'ip', opn_seg_idents[s]] -%}{%- endfor -%}
+      {%- else -%}
+      {%- set ex.v = ['funhau5_' ~ v[5:]] -%}
+      {%- endif -%}
+      {%- elif v in opn_segnames -%}
+      {%- set ex.v = [opn_seg_idents[v]] -%}
+      {%- else -%}
+      {%- set ex.v = [v] -%}
+      {%- endif -%}
+      {%- if neg and ex.v | length > 1 -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": "!" takes a single value'] -%}
+      {%- endif -%}
+      {%- if side == 'from' -%}{%- set ep.src = ex.v -%}{%- set ep.srcneg = neg -%}
+      {%- else -%}{%- set ep.dst = ex.v -%}{%- set ep.dstneg = neg -%}{%- endif -%}
+      {%- endfor -%}
+      {%- set p = (r.protocol | default('any')) | lower -%}
+      {%- set port = (r.port | default('any')) | string -%}
+      {%- set proto = {'tcp': 'TCP', 'udp': 'UDP', 'icmp': 'ICMP'}[p] if p in ['tcp', 'udp', 'icmp']
+        else ('any' if port == 'any' else 'TCP/UDP') -%}
+      {%- if r.action | default('') not in ['allow', 'block', 'redirect'] -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": action ' ~ r.action | default('none') ~ ' is not supported yet'] -%}
+      {%- endif -%}
+      {%- set redir = r.action | default('') == 'redirect' -%}
+      {%- if redir and (r.redirect_to | default('') | string is not match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+        or port == 'any' or ep.dstneg or r.via is defined) -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": a redirect needs redirect_to (an IPv4 address) and a port, no "!" in to, no via'] -%}
+      {%- endif -%}
+      {%- if p not in ['tcp', 'udp', 'icmp', 'any'] -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": protocol ' ~ p ~ ' is unknown'] -%}
+      {%- endif -%}
+      {%- if r.via is defined and r.via not in opn_gw | default({}) -%}
+      {%- set ns.err = ns.err + ['rule "' ~ r.name ~ '": no gateway for ' ~ r.via] -%}
+      {%- endif -%}
+      {%- if redir -%}
+      {%- for s in ep.src -%}{%- for d in ep.dst -%}
+      {%- set ns.nat = ns.nat + [{'src': s, 'srcneg': ep.srcneg, 'dst': d, 'port': port, 'proto': proto,
+        'target': r.redirect_to | string, 'name': r.name}] -%}
+      {%- endfor -%}{%- endfor -%}
+      {%- set ep.dst = [r.redirect_to | string] -%}
+      {%- endif -%}
+      {%- for s in ep.src -%}{%- for d in ep.dst -%}
+      {%- set ns.out = ns.out + [{
+        'enabled': '1', 'action': 'block' if r.action == 'block' else 'pass', 'quick': '1',
+        'interface': ident, 'direction': 'in', 'ipprotocol': 'inet', 'protocol': proto,
+        'source_net': s, 'source_not': '1' if ep.srcneg else '0', 'source_port': '',
+        'destination_net': d, 'destination_not': '1' if ep.dstneg else '0',
+        'destination_port': '' if port == 'any' else port,
+        'gateway': (opn_gw | default({}))[r.via] | default('') if r.via is defined else '',
+        'tag': ('VIA_' ~ r.via | upper) if r.via is defined else '', 'tagged': '',
+        'log': '1', 'name': r.name}] -%}
+      {%- endfor -%}{%- endfor -%}
+      {%- endfor -%}
+      {%- if ns.err | length > 0 -%}
+      ERR:{{ ns.err | join('; ') }}
+      {%- else -%}
+      JSON:{{ {'rules': ns.out, 'nat': ns.nat} | to_json }}
+      {%- endif -%}
+
+- name: Stop if a rule can't be translated
+  ansible.builtin.fail:
+    msg: "The rules for segment {{ opn_pol_seg }} can't be put into OPNsense: {{ opn_pol_out[4:] }}"
+  when: opn_pol_out is not match('^JSON:')
+
+- name: Keep the segment's rules and redirects
+  ansible.builtin.set_fact:
+    opn_pol_rules: "{{ (opn_pol_out[5:] | from_json).rules }}"
+    opn_pol_nat: "{{ (opn_pol_out[5:] | from_json).nat }}"
+
+- name: Make the egress guards
+  ansible.builtin.set_fact:
+    opn_pol_guard_out: "{{ opn_pol_guard_text }}"
+  vars:
+    opn_uplinks: >-
+      {{ funhau5_input.segments | selectattr('role', 'in', ['uplink', 'honeypot_uplink'])
+      | map(attribute='name') | select('in', opn_seg_idents.keys() | list) | list }}
+    # One group for the whole firewall, synced on every call: built from the
+    # honeypots' uplink too, or a segment without "via" would remove the
+    # guards the other segments need.
+    opn_guard_vias: >-
+      {{ (opn_pol_vias + (funhau5_input.segments | selectattr('role', 'equalto', 'honeypot_uplink')
+      | map(attribute='name') | select('in', opn_seg_idents.keys() | list) | list)) | unique | list }}
+    opn_pol_guard_text: |-
+      {%- set ns = namespace(out=[]) -%}
+      {%- for via in opn_guard_vias -%}{%- for up in opn_uplinks if up != via -%}
+      {%- set ns.out = ns.out + [{
+        'enabled': '1', 'action': 'block', 'quick': '1', 'interface': opn_seg_idents[up],
+        'direction': 'out', 'ipprotocol': 'inet', 'protocol': 'any',
+        'source_net': 'any', 'source_not': '0', 'source_port': '',
+        'destination_net': 'any', 'destination_not': '0', 'destination_port': '',
+        'gateway': '', 'tag': '', 'tagged': 'VIA_' ~ via | upper, 'log': '1',
+        'name': 'Nothing sent through ' ~ via | upper ~ ' leaves through ' ~ up | upper}] -%}
+      {%- endfor -%}{%- endfor -%}
+      JSON:{{ ns.out | to_json }}
+
+- name: Keep the egress guards
+  ansible.builtin.set_fact:
+    opn_pol_guards: "{{ opn_pol_guard_out[5:] | from_json }}"
+
+- name: No changes yet
+  ansible.builtin.set_fact:
+    opn_pol_changed: false
+    opn_pol_detail: []
+
+- name: Lists as aliases
+  ansible.builtin.include_tasks: _alias.yml
+  loop: "{{ opn_lists_used }}"
+  loop_control:
+    loop_var: opn_alias_list
+  vars:
+    opn_lists_used: >-
+      {{ (opn_pol_rules | map(attribute='source_net') | list + opn_pol_rules | map(attribute='destination_net') | list)
+      | select('match', '^funhau5_') | map('regex_replace', '^funhau5_', '') | unique | list }}
+
+- name: "Sync the rules for segment {{ opn_pol_seg | upper }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_group: "{{ opn_pol_seg | upper }}"
+    opn_sync_base: "{{ 10000 + (funhau5_input.segments | selectattr('name', 'equalto', opn_pol_seg) | map(attribute='nic') | first | int) * 100 }}"
+    opn_sync_rules: "{{ opn_pol_rules }}"
+
+- name: Sync the egress guards
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_group: EGRESS
+    opn_sync_base: 100
+    opn_sync_rules: "{{ opn_pol_guards }}"
+
+- name: Source NAT for the segment (hybrid mode)
+  ansible.builtin.include_tasks: _snat.yml
+
+- name: The segment's redirects
+  ansible.builtin.include_tasks: _redirects.yml
+
+- name: Apply the rules
+  when: opn_pol_changed | bool
+  block:
+    - name: Apply the firewall rules
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: firewall/filter/apply
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply them
+      ansible.builtin.fail:
+        msg: "The firewall didn't apply the rules (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) != 'ok'

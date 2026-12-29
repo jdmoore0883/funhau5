@@ -1,0 +1,233 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The log disk: found by its serial, or added through the Proxmox API; XFS
+# once; mounted with project quotas; grown to the disk's size.
+
+# By its serial, as the kernel reports it (lsblk), not by a device name.
+- name: Look for the log disk (by its serial)
+  ansible.builtin.command:
+    argv: [lsblk, -d, -n, -r, -o, "PATH,SERIAL"]
+  register: logs_lsblk
+  changed_when: false
+  check_mode: false
+
+- name: Keep it, if it is there
+  ansible.builtin.set_fact:
+    logs_dev: >-
+      {{ logs_lsblk.stdout_lines | select('match', '^/dev/[^ ]+ ' ~ (logs_disk_serial | regex_escape) ~ '$')
+      | map('split', ' ') | map('first') | first | default('') }}
+
+- name: Stop if more than one disk has its serial
+  ansible.builtin.fail:
+    msg: >-
+      More than one disk on this VM has the serial {{ logs_disk_serial }}:
+      {{ logs_lsblk.stdout_lines | select('match', '^/dev/[^ ]+ ' ~ (logs_disk_serial | regex_escape) ~ '$') | join('; ') }}.
+      Keep one: remove the others in Proxmox (the VM's Hardware: Detach, then Remove), then run Stage 2 again.
+  when: >-
+    logs_lsblk.stdout_lines | select('match', '^/dev/[^ ]+ ' ~ (logs_disk_serial | regex_escape) ~ '$')
+    | list | length > 1
+
+# Proxmox is the record: a disk already there (even one Proxmox couldn't
+# plug in yet) is never added twice.
+- name: Add the log disk through the Proxmox API
+  when: logs_dev == ''
+  block:
+    - name: Add a temporary folder (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: funhau5-logs.
+      register: logs_tmp_dir
+      check_mode: false
+
+    - name: Keep it (the firewall section's tasks use it too)
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ logs_tmp_dir.path }}"
+        logs_tmp: "{{ logs_tmp_dir.path }}"
+
+    - name: Proxmox
+      ansible.builtin.include_role:
+        name: firewall
+        tasks_from: proxmox.yml
+
+    - name: This VM (and its disk storage)
+      ansible.builtin.include_role:
+        name: firewall
+        tasks_from: find_self.yml
+
+    - name: Read this VM's config, pending changes included
+      ansible.builtin.include_role:
+        name: firewall
+        tasks_from: pve.yml
+      vars:
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/pending"
+
+    - name: Find a log disk Proxmox already has
+      ansible.builtin.set_fact:
+        logs_keys: "{{ pve_data | map(attribute='key') | list }}"
+        logs_had: >-
+          {{ pve_data | selectattr('key', 'match', '^scsi[0-9]+$')
+          | selectattr('value', 'defined') | selectattr('value', 'search', 'serial=' ~ logs_disk_serial ~ '(,|$)')
+          | map(attribute='key') | list }}
+        logs_waiting: >-
+          {{ pve_data | selectattr('key', 'match', '^scsi[0-9]+$')
+          | selectattr('pending', 'defined') | selectattr('pending', 'search', 'serial=' ~ logs_disk_serial ~ '(,|$)')
+          | map(attribute='key') | list }}
+
+    - name: Pick the next free SCSI slot
+      ansible.builtin.set_fact:
+        logs_slot: >-
+          {{ (logs_had + logs_waiting) | first | default(
+          range(1, 31) | map('string') | map('regex_replace', '^', 'scsi')
+          | reject('in', logs_keys) | first | default(''), true) }}
+
+    - name: Stop if there is none
+      ansible.builtin.fail:
+        msg: "This VM ({{ fw_self_vmid }}) has no free SCSI slot for the log disk."
+      when: logs_slot == ''
+
+    - name: Add it
+      when: (logs_had + logs_waiting) | length == 0
+      block:
+        - name: Read the storage's free space
+          ansible.builtin.include_role:
+            name: firewall
+            tasks_from: pve.yml
+          vars:
+            pve_method: GET
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ fw_vm_storage }}/status"
+
+        - name: Stop if the log disk wouldn't leave enough
+          ansible.builtin.fail:
+            msg: >-
+              The storage {{ fw_vm_storage }} has {{ ((pve_data.avail | int) / 1073741824) | round(1) }} GB
+              free; the log disk needs {{ logs_disk_gb }} GB and {{ logs_disk_spare_gb }} GB must stay free
+              for honeypots. Free some space (or enlarge the storage), then run this section again.
+          when: (pve_data.avail | default(0) | int) < (logs_disk_gb + logs_disk_spare_gb) * 1073741824
+
+        - name: Add the log disk (logs_disk_gb on the VM storage, in the free SCSI slot)
+          ansible.builtin.include_role:
+            name: firewall
+            tasks_from: pve.yml
+          vars:
+            pve_method: POST
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_self_vmid }}/config"
+            pve_form: "{{ {logs_slot: fw_vm_storage ~ ':' ~ logs_disk_gb ~ ',serial=' ~ logs_disk_serial ~ ',discard=on'} }}"
+          when: not ansible_check_mode
+
+    - name: Look for new disks
+      ansible.builtin.shell:
+        cmd: >-
+          echo 1 > /sys/bus/pci/rescan;
+          for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done;
+          udevadm settle
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Wait for the log disk
+      ansible.builtin.command:
+        argv: [lsblk, -d, -n, -r, -o, "PATH,SERIAL"]
+      register: logs_lsblk
+      until: logs_lsblk.stdout_lines | select('match', '^/dev/[^ ]+ ' ~ (logs_disk_serial | regex_escape) ~ '$') | list | length > 0
+      retries: 15
+      delay: 2
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Keep it, if it came
+      ansible.builtin.set_fact:
+        logs_dev: >-
+          {{ logs_lsblk.stdout_lines | default([]) | select('match', '^/dev/[^ ]+ ' ~ (logs_disk_serial | regex_escape) ~ '$')
+          | map('split', ' ') | map('first') | first | default('') }}
+      when: not ansible_check_mode
+
+    - name: Stop if it didn't
+      ansible.builtin.fail:
+        msg: >-
+          Proxmox has the log disk ({{ logs_slot }} on VM {{ fw_self_vmid }}{{ ', not yet plugged in: a pending change'
+          if logs_waiting | length > 0 else '' }}), but this VM doesn't see it. Reboot the main server
+          (sudo reboot), then run Stage 2 again: it finds the disk and goes on (no second disk is added).
+          Disks this VM sees: {{ logs_lsblk.stdout_lines | default([]) | join('; ') }}.
+      when: logs_dev == '' and not ansible_check_mode
+
+- name: Dry run
+  ansible.builtin.debug:
+    msg: "Would add the log disk ({{ logs_disk_gb }} GB), make it XFS and mount it on {{ honeypot_logs_dir }}."
+  changed_when: true
+  when: ansible_check_mode and logs_dev == ''
+
+- name: Format, mount and grow
+  when: logs_dev != ''
+  block:
+    - name: Read its filesystem
+      ansible.builtin.command:
+        argv: [blkid, -o, value, -s, TYPE, "{{ logs_dev }}"]
+      register: logs_fs
+      changed_when: false
+      failed_when: logs_fs.rc not in [0, 2]
+      check_mode: false
+
+    - name: Stop if it holds something else
+      ansible.builtin.fail:
+        msg: >-
+          The log disk ({{ logs_dev }}) holds {{ logs_fs.stdout }}, not XFS. Funhau5 won't format it;
+          check it in Proxmox.
+      when: logs_fs.stdout | trim not in ['', 'xfs']
+
+    - name: Make it XFS (first time only)
+      ansible.builtin.command:
+        argv: [mkfs.xfs, -q, -L, "{{ logs_fs_label }}", "{{ logs_dev }}"]
+      changed_when: true
+      when: logs_fs.stdout | trim == '' and not ansible_check_mode
+
+    - name: Read its UUID
+      ansible.builtin.command:
+        argv: [blkid, -o, value, -s, UUID, "{{ logs_dev }}"]
+      register: logs_uuid_cmd
+      changed_when: false
+      check_mode: false
+      failed_when: logs_uuid_cmd.rc != 0 and not ansible_check_mode
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        logs_uuid: "{{ logs_uuid_cmd.stdout | trim }}"
+
+    - name: Install the mount unit
+      ansible.builtin.template:
+        src: logs.mount.j2
+        dest: "/etc/systemd/system/{{ logs_mount_unit }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: logs_mount_file
+      when: logs_uuid | length > 0
+
+    - name: Mount it
+      ansible.builtin.systemd_service:
+        name: "{{ logs_mount_unit }}"
+        enabled: true
+        state: started
+        daemon_reload: "{{ logs_mount_file.changed }}"
+      when: not ansible_check_mode
+
+    - name: Check that project quotas are on
+      ansible.builtin.command:
+        argv: [xfs_quota, -x, -c, state -p, "{{ honeypot_logs_dir }}"]
+      register: logs_quota
+      changed_when: false
+      failed_when: >-
+        logs_quota.rc != 0
+        or (logs_quota.stdout is not search('Accounting: ON')
+        or logs_quota.stdout is not search('Enforcement: ON'))
+      when: not ansible_check_mode
+
+    # Proxmox may have enlarged the disk (from the Midway, later): use it.
+    - name: Grow it to the disk's size
+      ansible.builtin.command:
+        argv: [xfs_growfs, "{{ honeypot_logs_dir }}"]
+      register: logs_grow
+      changed_when: logs_grow.stdout is search('data blocks changed')
+      when: not ansible_check_mode

@@ -1,0 +1,25 @@
+#!/usr/sbin/nft -f
+{# SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+    The two servers' ports for anyone, the SSH port for the main server's
+    address only (the log stream). Any other TCP port is refused the way a
+    plain host refuses it (a reset). -#}
+
+flush ruleset
+
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+		iifname "eth0" ip saddr {{ funhau5_input.stream.from }} tcp dport {{ funhau5_input.stream.port }} accept
+		iifname "eth0" tcp dport { {{ ipf_servers | map(attribute='port') | join(', ') }} } accept
+		icmp type echo-request limit rate 10/second accept
+		meta l4proto tcp reject with tcp reset
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+}

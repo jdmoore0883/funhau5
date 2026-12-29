@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: every two minutes, try again for a firewall that waits (T-034);
+# does nothing when none does.
+[Unit]
+Description=Funhau5: retry passing the password on
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

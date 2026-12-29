@@ -1,0 +1,80 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# WAN 2, the honeypots' only way in and out: a NIC on the user's network
+# (the main server's first bridge) with the baited MAC, assigned by the
+# module with DHCP. A new firewall has it from its build; an older one gets
+# the NIC here, and the module's add_segment assigns it, asking for a restart
+# first if the firewall can't take a new NIC while running. The core carries
+# out what the module asks for (requests:), then calls it once more.
+
+- name: The WAN 2 NIC's place
+  ansible.builtin.set_fact:
+    fw_wan2_nic: "net{{ fw_manifest.vm.nics.index('honeypot_uplink') }}"
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Keep WAN 2's MAC, if the NIC is there
+  ansible.builtin.set_fact:
+    fw_wan2_mac: "{{ pve_data[fw_wan2_nic] | default('') | regex_findall('^[a-z0-9]+=([0-9A-Fa-f:]{17})') | first | default('') }}"
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# fw_wan2_mac is set inside, which would skip the rest of the block.
+- name: Is there a WAN 2 NIC to add?
+  ansible.builtin.set_fact:
+    fw_add_wan2: "{{ fw_wan2_mac == '' }}"
+
+- name: Add the WAN 2 NIC (an older firewall)
+  when: fw_add_wan2 | bool
+  block:
+    - name: Pick WAN 2's MAC
+      ansible.builtin.set_fact:
+        fw_wan2_mac: >-
+          {{ '%s:%02X:%02X:%02X' | format(firewall_wan2_mac_prefix, 256 | random, 256 | random, 256 | random) }}
+
+    - name: Stop if the NIC's place is taken by something else
+      ansible.builtin.fail:
+        msg: >-
+          The firewall VM {{ fw_vmid }} already has a {{ fw_wan2_nic }} that isn't WAN 2
+          ({{ pve_data[fw_wan2_nic] }}). Remove it in Proxmox, then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: pve_data[fw_wan2_nic] is defined
+
+    - name: "Add the NIC ({{ fw_wan2_nic }}, {{ fw_wan_bridge }})"
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+        pve_form: "{{ {fw_wan2_nic: 'virtio=' ~ fw_wan2_mac ~ ',bridge=' ~ fw_wan_bridge} }}"
+
+    - name: "Added WAN 2's NIC"
+      ansible.builtin.debug:
+        msg: "Added WAN 2's NIC to the firewall VM {{ fw_vmid }}: {{ fw_wan2_nic }}, MAC {{ fw_wan2_mac }}, on {{ fw_wan_bridge }}."
+      changed_when: true
+
+- name: The input for add_segment
+  ansible.builtin.set_fact:
+    fw_wan2_input: >-
+      {{ fw_check_input | combine({'segment': {'name': 'wan2', 'role': 'honeypot_uplink',
+      'nic': fw_manifest.vm.nics.index('honeypot_uplink'), 'mac': fw_wan2_mac, 'address': 'dhcp'}}) }}
+
+- name: Ask the module to set up WAN 2
+  ansible.builtin.include_tasks: module_call_requests.yml
+  vars:
+    mc_entry: add_segment
+    mc_input: "{{ fw_wan2_input }}"
+
+- name: "WAN 2"
+  ansible.builtin.debug:
+    msg: "WAN 2: {{ fw_results.detail | default('set up') }}"
+  changed_when: fw_results.changed | default(false) | bool
+
+- name: Add WAN 2 to the input for status (and the Midway's runner)
+  ansible.builtin.set_fact:
+    fw_check_input: >-
+      {{ fw_check_input | combine({'segments': fw_check_input.segments + [{'name': 'wan2',
+      'role': 'honeypot_uplink', 'nic': fw_manifest.vm.nics.index('honeypot_uplink')}]}) }}

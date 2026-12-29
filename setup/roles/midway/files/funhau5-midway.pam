@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the Midway's login check (funhau5-run check_login, as root).
+# Password and account checks only, the same as a normal login; no session.
+@include common-auth
+@include common-account

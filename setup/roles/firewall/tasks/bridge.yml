@@ -1,0 +1,82 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One of Funhau5's bridges on the host: found by its comment, else the next
+# free vmbrN, added with the host address given (or none) and no gateway
+# (the host keeps its own default route). A bridge already there is left as
+# it is. In: br_label (for messages), br_comment, br_cidr ('' for no host
+# address). Out: br_iface (empty in a dry run if it isn't there yet); a
+# bridge this run added is listed in fw_created_bridges.
+
+- name: Read the host's network settings
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+- name: "Find the {{ br_label }} bridge by its comment"
+  ansible.builtin.set_fact:
+    br_host_nets: "{{ pve_data }}"
+    br_new: false
+    br_iface: >-
+      {{ pve_data | selectattr('type', 'equalto', 'bridge')
+      | selectattr('comments', 'defined')
+      | selectattr('comments', 'match', '^' ~ (br_comment | regex_escape) ~ '$')
+      | map(attribute='iface') | first | default('') }}
+
+- name: "Dry run: {{ br_label }} bridge"
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would add a ' ~ br_label ~ ' bridge (next free vmbrN)'
+      ~ ((', host address ' ~ br_cidr) if br_cidr else ', no host address'))
+      if br_iface == '' else (br_label ~ ' bridge: ' ~ br_iface) }}
+  changed_when: br_iface == ''
+  when: ansible_check_mode
+
+# Decided once: a block's condition is checked again before each of its
+# tasks, and the first one sets br_iface.
+- name: Decide whether to add the bridge
+  ansible.builtin.set_fact:
+    br_add: "{{ br_iface == '' and not ansible_check_mode }}"
+
+- name: "Add the {{ br_label }} bridge"
+  when: br_add | bool
+  block:
+    - name: Pick the next free bridge name
+      ansible.builtin.set_fact:
+        br_iface: >-
+          {{ range(1, 1000) | map('string') | map('regex_replace', '^', 'vmbr')
+          | reject('in', br_host_nets | map(attribute='iface') | list) | first }}
+
+    - name: Add the bridge on the host
+      ansible.builtin.include_tasks: pve.yml
+      vars:
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+        pve_form: >-
+          {{ {'iface': br_iface, 'type': 'bridge', 'autostart': 1, 'comments': br_comment}
+          | combine({'cidr': br_cidr} if br_cidr else {}) }}
+
+    - name: Remember that this run added it
+      ansible.builtin.set_fact:
+        br_new: true
+        fw_created_bridges: "{{ fw_created_bridges | default([]) + [br_iface] }}"
+
+    - name: "Added the {{ br_label }} bridge"
+      ansible.builtin.debug:
+        msg: >-
+          Added {{ br_iface }} for {{ br_label }} on the host
+          ({{ ('host address ' ~ br_cidr) if br_cidr else 'no host address' }}).
+      changed_when: true
+
+- name: Apply the host's network settings (bridge new or not active)
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+  when:
+    - not ansible_check_mode
+    - br_new | bool or
+      (br_host_nets | selectattr('iface', 'equalto', br_iface) | map(attribute='active') | first | default(0) | int) != 1
+  no_log: true

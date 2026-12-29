@@ -1,0 +1,36 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Bigtop exports (T-066): Fluent Bit, run as crier, sends the parser's events
+# files to the operator's log servers. Stage 2 installs it and leaves it
+# stopped; the Midway's root runner (exports_apply) writes its config and
+# starts it once a log server is on.
+
+# Fluent Bit's own signed repository (Debian has no package), its key shipped
+# here (files/fluentbit.asc: "Fluentbit releases (Releases signing key)",
+# fingerprint C3C0 A285 34B9 293E AF51 FABD 9F9D DC08 3888 C1CD). The version
+# is pinned and moved up on purpose.
+exports_repo_url: https://packages.fluentbit.io/debian/trixie
+exports_repo_suite: trixie
+exports_key_file: /usr/share/keyrings/fluentbit.asc
+exports_version: 5.2.2
+exports_bin: /opt/fluent-bit/bin/fluent-bit
+
+exports_user: "{{ honeypot_logs_export_user }}"
+exports_unit: funhau5-crier
+# Its settings (the runner's): root, readable by crier.
+exports_conf_dir: /etc/funhau5/exports
+# The parser's install-wide settings (the runner's): root, readable by the parser.
+exports_settings_file: /etc/funhau5/exports.json
+# Its folder on the log disk: positions, batches in flight, the test files.
+# One XFS project quota, the storage ledger's core line (64 MiB).
+exports_dir: "{{ honeypot_logs_dir }}/fluent-bit"
+exports_project: 1
+exports_dir_bytes: 67108864
+# Its counters, for the Midway's status (local only).
+exports_http_port: 2020
+exports_memory_max: 128M
+
+# What the runner reads as the Funhau5 version (observer.version).
+exports_version_file: /etc/funhau5/version

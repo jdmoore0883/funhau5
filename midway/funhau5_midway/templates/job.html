@@ -1,0 +1,14 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{% extends "base.html" %}
+{% block title %}Job #{{ job.id }}{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="section-head">
+    <h1 class="heading">Job #{{ job.id }}: {{ job.kind }}</h1>
+    <a href="{{ url_for('main.job_log', job_id=job.id) }}" download>Download the log</a>
+    <a href="{{ url_for('main.job_list') }}">All jobs</a>
+  </div>
+  {% include "parts/job.html" %}
+</section>
+{% endblock %}

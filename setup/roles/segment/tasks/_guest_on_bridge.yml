@@ -1,0 +1,21 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Is this guest on the segment's bridge? Adds "name (vmid)" to sg_on_bridge
+# if one of its NICs is.
+# In: sg_guest_row (a /cluster/resources row), sg_bridge.
+
+- name: "Read guest {{ sg_guest_row.vmid }}'s config"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ sg_guest_row.node }}/{{ sg_guest_row.type }}/{{ sg_guest_row.vmid }}/config"
+
+- name: Note it if it is on the bridge
+  ansible.builtin.set_fact:
+    sg_on_bridge: "{{ sg_on_bridge + [sg_guest_row.name | default('guest') ~ ' (' ~ sg_guest_row.vmid ~ ')'] }}"
+  when: >-
+    pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$') | map(attribute='value')
+    | select('search', 'bridge=' ~ sg_bridge ~ '(,|$)') | list | length > 0

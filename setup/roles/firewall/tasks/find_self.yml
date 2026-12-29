@@ -1,0 +1,45 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Find this VM on Proxmox by its SMBIOS UUID; from its config, the bridge
+# WAN 1 goes on (its first NIC's) and the storage for VM disks. The token
+# only sees the funhau5 pool's VMs.
+
+- name: Read this VM's SMBIOS UUID
+  ansible.builtin.slurp:
+    src: /sys/class/dmi/id/product_uuid
+  register: fw_uuid_raw
+
+- name: List the VMs Proxmox shows the token
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: /cluster/resources?type=vm
+
+- name: Keep the list
+  ansible.builtin.set_fact:
+    fw_uuid: "{{ fw_uuid_raw.content | b64decode | trim | lower }}"
+    fw_vms: "{{ pve_data }}"
+    fw_self_vmid: ""
+
+- name: Look at each VM on this node
+  ansible.builtin.include_tasks: find_self_one.yml
+  loop: "{{ fw_vms | selectattr('type', 'equalto', 'qemu') | selectattr('node', 'equalto', fw_pve.PVE_NODE)
+    | map(attribute='vmid') | list }}"
+  loop_control:
+    loop_var: fw_vmid_try
+  when: fw_self_vmid | string == ''
+
+- name: Stop if this VM isn't there
+  ansible.builtin.fail:
+    msg: >-
+      Can't find this VM (SMBIOS UUID {{ fw_uuid }}) in the '{{ firewall_pool }}' pool on node
+      {{ fw_pve.PVE_NODE }} through the Proxmox API. VMs the token sees:
+      {{ fw_vms | selectattr('type', 'equalto', 'qemu') | map(attribute='vmid') | join(', ') | default('none', true) }}.
+  when: fw_self_vmid | string == ''
+
+- name: Stop if this VM's bridge or storage can't be read
+  ansible.builtin.fail:
+    msg: "Can't read this VM's bridge or disk storage (VM {{ fw_self_vmid }})."
+  when: fw_wan_bridge == '' or fw_vm_storage == ''

@@ -1,0 +1,50 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A router's WANs (WAN 1 the gatekeeper's, WAN 2 the firewall's): each one's
+    address, and a form to set it to DHCP or a static address (a job).
+    form, errors: the form to show again. #}
+<section class="section" id="wans">
+  <h2 class="subheading">WAN address</h2>
+  {%- if wan_job %}
+  <p class="sub"><a href="{{ url_for('main.job_detail', job_id=wan_job.id) }}">A change is {{ 'running' if wan_job.state == 'running' else 'waiting' }}</a>: these work again once it is done.</p>
+  {%- endif %}
+  <div class="wans">
+    {%- for w in data.wans if w.device == dev.args.which %}
+    {%- set again = form if form and form.wan == w.name else none %}
+    {%- set mode = again.mode if again else w.mode %}
+    {%- set address = again.address if again else (w.address ~ '/' ~ w.prefix if w.address and w.prefix else '') %}
+    {%- set gateway = again.gateway if again else w.gateway %}
+    <form class="panel form" method="post" action="{{ url_for('main.wan_change', wan=w.name) }}#wans">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div>
+        <div class="tile-label">{{ w.title }} · {{ w.use }}</div>
+        <div class="tile-value num">{{ w.address or '–' }}</div>
+        <div class="sub">{{ {'dhcp': 'by DHCP', 'static': 'static'}.get(w.mode, 'DHCP or static: not known yet') }}{% if w.gateway %} · gateway {{ w.gateway }}{% endif %}</div>
+      </div>
+      {%- if again %}
+      {%- for e in errors %}
+      <p class="alert" role="alert">{{ e }}</p>
+      {%- endfor %}
+      {%- endif %}
+      <fieldset class="choice">
+        <legend class="sub">Address from:</legend>
+        <label><input type="radio" name="mode" value="dhcp" required{{ ' checked' if mode == 'dhcp' }}> DHCP (your router gives it one)</label>
+        <label><input type="radio" name="mode" value="static" required{{ ' checked' if mode == 'static' }}> Static, as below</label>
+      </fieldset>
+      <label for="{{ w.name }}-address">Static address and prefix</label>
+      <input id="{{ w.name }}-address" name="address" value="{{ address }}" placeholder="192.168.1.50/24" maxlength="18" autocomplete="off">
+      <label for="{{ w.name }}-gateway">Gateway (your router)</label>
+      <input id="{{ w.name }}-gateway" name="gateway" value="{{ gateway }}" placeholder="192.168.1.1" maxlength="15" autocomplete="off">
+      {%- if w.name == 'wan1' %}
+      <p class="sub">This page and remote desktop are reached on this address: after the change, open them at the new one. If it turns out wrong, open the main server's console in Proxmox and change it back from the Midway there.</p>
+      <p class="sub">A static WAN 1 gets no DNS servers by DHCP: set the management DNS servers in <a href="{{ url_for('main.settings_page', _anchor='dns') }}">Settings</a> first.</p>
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand I may lose this connection</label>
+      {%- else %}
+      <p class="sub">The exposed honeypots answer on this address. Their open connections end when it changes.</p>
+      {%- endif %}
+      <button class="button" type="submit"{{ ' disabled' if wan_job }}>Change {{ w.title }}</button>
+    </form>
+    {%- endfor %}
+  </div>
+  <p class="sub">Pick a static address outside your router's DHCP range, or reserve it there, so nothing else gets it. The addresses shown are checked every 5 minutes.</p>
+</section>

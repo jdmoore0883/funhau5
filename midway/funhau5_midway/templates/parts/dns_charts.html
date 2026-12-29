@@ -1,0 +1,56 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The resolver's lookups by type and outcome, and the flagged names looked
+    up most (views._dns_charts). The bars are SVG: the Content Security
+    Policy allows no inline styles. #}
+{%- from "parts/flags.html" import flags %}
+{%- set r = filters.range %}
+<section class="section">
+  <h2 class="subheading">Results by type ({{ ranges[r][2] }})</h2>
+  {%- if types_error %}<p class="alert" role="alert">{{ types_error }}</p>{% else %}
+  <div class="table-wrap">
+    <table class="table table-compact">
+      <thead><tr><th>Type</th><th class="num">Lookups</th>{% for o in outcomes %}<th class="num"><span class="swatch share-{{ loop.index0 }}"></span>{{ o }}</th>{% endfor %}<th><span class="visually-hidden">Share</span></th></tr></thead>
+      <tbody>
+        {%- set most = types | map(attribute=1) | max | default(1) %}
+        {%- for rtype, total, counts in types %}
+        <tr>
+          <td>{{ rtype }}</td>
+          <td class="num">{{ '{:,}'.format(total) }}</td>
+          {%- for n in counts %}<td class="num{{ ' muted' if not n }}">{{ '{:,}'.format(n) }}</td>{% endfor %}
+          <td><svg class="share" aria-hidden="true">
+            {%- set at = namespace(x=0) %}
+            {%- for n in counts %}{% if n %}<rect class="share-{{ loop.index0 }}" x="{{ '%.3f' | format(at.x) }}%" width="{{ '%.3f' | format(100 * n / most) }}%" height="10"><title>{{ outcomes[loop.index0] }}: {{ '{:,}'.format(n) }}</title></rect>{% set at.x = at.x + 100 * n / most %}{% endif %}{% endfor -%}
+          </svg></td>
+        </tr>
+        {%- else %}
+        <tr><td colspan="{{ outcomes | length + 3 }}" class="muted">No lookups in this range.</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub">Answered: the name exists, even if it has no record of that type. Failed: the resolver got no usable answer, or none in time.</p>
+  {%- endif %}
+</section>
+<section class="section">
+  <h2 class="subheading">Flagged names looked up most ({{ ranges[r][2] }})</h2>
+  {%- if flagged_error %}<p class="alert" role="alert">{{ flagged_error }}</p>{% else %}
+  <div class="table-wrap">
+    <table class="table table-compact">
+      <thead><tr><th>Name</th><th class="num">Lookups</th><th class="num">Honeypots</th><th><span class="visually-hidden">Share</span></th></tr></thead>
+      <tbody>
+        {%- for f in flagged %}
+        <tr{% if f.on %} class="flagged flag-{{ f.on[0].color }}"{% endif %}>
+          <td class="detail"><a href="{{ url_for(where.page, range=r, name=f.name, flagged='1', **where.events_args) }}#events">{{ f.name }}</a>{{ flags(f.on) }}</td>
+          <td class="num">{{ '{:,}'.format(f.lookups) }}</td>
+          <td class="num">{{ f.honeypots }}</td>
+          <td><meter min="0" max="{{ flagged[0].lookups }}" value="{{ f.lookups }}"></meter></td>
+        </tr>
+        {%- else %}
+        <tr><td colspan="4" class="muted">{% if legends.flagged %}None in this range.{% else %}No blocklist is in use: see <a href="{{ url_for('main.resolver_page', tab='details', _anchor='lists') }}">Known-bad names</a>.{% endif %}</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- endif %}
+</section>

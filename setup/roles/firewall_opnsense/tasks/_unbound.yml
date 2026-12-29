@@ -1,0 +1,79 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by add_segment.yml for the resolver's
+# segment): the firewall's own DNS server (Unbound) on, listening on the
+# management segment and the resolver's segment only. The resolver asks it
+# while it is being built; the segment's rules decide who may reach it.
+# OPNsense keeps Unbound's settings in its own model (unboundplus), so they
+# are set through the API, not the first config.xml.
+# In:  opn_seg_idents (from _policy.yml), funhau5_input.segments, segment.
+# Out: opn_unb_detail.
+
+- name: Unbound's interfaces
+  ansible.builtin.set_fact:
+    opn_unb_want: >-
+      {{ (funhau5_input.segments | selectattr('role', 'equalto', 'management') | map(attribute='name') | list
+      + [funhau5_input.segment.name]) | select('in', opn_seg_idents.keys() | list)
+      | map('extract', opn_seg_idents) | unique | sort | list }}
+
+- name: Ask OPNsense for Unbound's settings
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: unbound/settings/get
+
+- name: Stop if OPNsense didn't give them
+  ansible.builtin.fail:
+    msg: "The firewall didn't give Unbound's settings (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+  when: opn_status | int != 200 or opn_json.unbound.general is not defined
+
+- name: Keep what is set
+  ansible.builtin.set_fact:
+    opn_unb_enabled: "{{ opn_json.unbound.general.enabled | default('0') | string == '1' }}"
+    opn_unb_have: >-
+      {%- set ns = namespace(l=[]) -%}
+      {%- set ai = opn_json.unbound.general.active_interface | default({}) -%}
+      {%- if ai is mapping -%}
+      {%- for k, v in ai.items() if v is mapping and (v.selected | default(0) | int) == 1 -%}{%- set ns.l = ns.l + [k] -%}{%- endfor -%}
+      {%- endif -%}
+      {{ ns.l | sort | list }}
+
+- name: Switch Unbound on
+  when: not opn_unb_enabled | bool or opn_unb_have != opn_unb_want
+  block:
+    - name: "Unbound on, listening on {{ opn_unb_want | join(', ') }}"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: unbound/settings/set
+        opn_method: POST
+        opn_body:
+          unbound:
+            general:
+              enabled: "1"
+              active_interface: "{{ opn_unb_want | join(',') }}"
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take Unbound's settings (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Apply them
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: unbound/service/reconfigure
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply them
+      ansible.builtin.fail:
+        msg: "The firewall didn't restart Unbound (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) not in ['ok', 'running']
+
+- name: Keep what was done
+  ansible.builtin.set_fact:
+    opn_unb_detail: >-
+      {{ ('DNS server (Unbound) on, on ' ~ opn_unb_want | join(', '))
+      if (not opn_unb_enabled | bool or opn_unb_have != opn_unb_want) else '' }}

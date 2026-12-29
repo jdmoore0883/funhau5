@@ -1,0 +1,49 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The base section: what the Midway needs before it can run setup's other
+# sections as jobs (T-083). Run by bootstrap.sh with the midway section.
+
+# Debian packages, without recommends: the Midway's (../midway/), and what
+# the main server's certificate is made with.
+base_packages:
+  - ca-certificates
+  - curl
+  - openssl
+  - nginx
+  - gunicorn
+  - python3-flask
+  - python3-yaml
+  - libjs-htmx
+  - libjs-dygraphs
+  # bsdtar: unpacks uploaded modules (.tgz, .tar.gz, .zip, .7z).
+  - libarchive-tools
+  # The Midway's sudo rules, and the group that may read the certificate's key.
+  - sudo
+  - ssl-cert
+  # Updates: the runner fetches each release from the install's repo.
+  - git
+
+# How long apt waits for its lock (the daily apt jobs may hold it).
+base_apt_lock_timeout: 600
+
+# The main server's own certificate (made once, kept on reruns). Its address
+# is the main server's LAN 1 address (the firewall role's firewall_lan1_main).
+base_cert_dir: /etc/funhau5/tls
+base_cert_file: "{{ base_cert_dir }}/main.crt"
+base_cert_key: "{{ base_cert_dir }}/main.key"
+base_cert_key_group: ssl-cert
+base_cert_address: 203.0.113.10
+base_cert_days: 3650
+
+# nginx's own example site, removed so nginx serves nothing until the midway
+# section adds the Midway's site.
+base_nginx_default_site: /etc/nginx/sites-enabled/default
+
+# The line on the VM's console (Proxmox's Console tab) with the Midway's
+# address: agetty fills in the interface's current IPv4 address.
+base_issue_file: /etc/issue.d/funhau5.issue
+
+# Setup from a shell (the way out if the Midway can't run it).
+base_setup_command: /usr/local/sbin/funhau5-setup

@@ -1,0 +1,33 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The core's playbook for honeypot segments, installed by Stage 2 under
+# /opt/funhau5/core and run as root by the Midway's root runner (actions
+# segment_create, segment_remove and doh_servers), which passes:
+#   segment_action - create, remove, or doh (the list of DNS over HTTPS
+#                    servers, on the firewall)
+#   segment_name   - remove only: HP01 ... HP99
+#   segment_doh_addresses - doh only: their addresses
+#   segment_out    - a folder of root's for result.json
+#   funhau5_log    - the log the firewall module's runs are added to
+
+- name: Funhau5 honeypot segment
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - roles/firewall/defaults/main.yml
+
+  tasks:
+    - name: Check the variables from the runner
+      ansible.builtin.assert:
+        that:
+          - segment_action | default('') in ['create', 'remove', 'doh']
+          - segment_out | default('') is match('^/')
+        fail_msg: Start this with the Midway's root runner (funhau5-run), not ansible-playbook directly.
+        quiet: true
+
+    - name: "Segment: {{ segment_action }}"
+      ansible.builtin.include_role:
+        name: segment
+        tasks_from: "{{ segment_action }}.yml"

@@ -1,0 +1,21 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall's rules on its uplink, the transit link (T-071): the main
+# server reaches the honeypot segments (the resolver, the honeypots' logs)
+# through the gatekeeper and comes in there. The firewall's own API rule is
+# in its first settings; anything else coming in on the uplink is dropped.
+
+- name: "The firewall's rules on its uplink"
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_entry: apply_policy
+    mc_input: >-
+      {{ fw_check_input | combine({'segment': {'name': 'transit'}, 'lists': {},
+      'rules': {'transit': firewall_uplink_rules}}) }}
+
+- name: "The firewall's uplink"
+  ansible.builtin.debug:
+    msg: "The firewall's uplink: {{ fw_results.detail | default('rules in place') }}"
+  changed_when: fw_results.changed | default(false) | bool

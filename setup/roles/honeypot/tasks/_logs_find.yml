@@ -1,0 +1,41 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Finds a guest's live log folder: one whose owner.json names this guest and
+# says "live". A honeypot's (hpNN) is any hpNN-<id>: a folder carried on in
+# (T-079) keeps the name of the segment it was made on. The firewall's and
+# the resolver's (service_logs.yml, the logs role) are <segment>-<id>, as
+# fw-<id> and dns-<id>. In: hp_logs_segment, hp_vmid.
+# Out: hp_logs_path ("" if none; an older honeypot may have none),
+# hp_logs_owners (the folders searched, with their owner files).
+
+- name: List the log folders it may have
+  ansible.builtin.find:
+    paths: "{{ honeypot_logs_dir }}"
+    patterns: "{{ 'hp[0-9][0-9]-*' if hp_logs_segment | default('') is match('^hp[0-9]{2}$') else hp_logs_segment ~ '-*' }}"
+    file_type: directory
+  register: hp_logs_dirs
+
+- name: Read their owner files
+  ansible.builtin.slurp:
+    src: "{{ item.path }}/owner.json"
+  loop: "{{ hp_logs_dirs.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: hp_logs_owners
+  failed_when: false
+
+- name: None found yet
+  ansible.builtin.set_fact:
+    hp_logs_path: ""
+
+- name: Keep the live one of this guest
+  ansible.builtin.set_fact:
+    hp_logs_path: "{{ item.item.path }}"
+  loop: "{{ hp_logs_owners.results | selectattr('content', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.path | basename }}"
+  when: >-
+    (item.content | b64decode | from_json).state | default('') == 'live'
+    and (item.content | b64decode | from_json).vmid | default('') | string == hp_vmid | string

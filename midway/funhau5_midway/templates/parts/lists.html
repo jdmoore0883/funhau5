@@ -1,0 +1,92 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The blocklists, on the resolver's Details tab. lists: {"rows", "max", "busy",
+    "doh" (the DNS over HTTPS servers' list), "errors", "form" (what was
+    typed), "editing" (the list it was typed for, or none for a new one)}. #}
+<section class="section" id="lists">
+  <h2 class="subheading">Known-bad names</h2>
+  <div class="panel">
+  <p class="muted">Names the honeypots look up are flagged when they, or a name above them, are on one of these lists, and so are lookups whose answer points to such a name. Nothing is blocked. The order is the priority: a lookup gets the colour of the first list it is on, and every list it is on is named. The main server downloads each list once a day; if that fails, the last copy stays in use.</p>
+  {%- for row in lists.rows %}
+  {%- set bad = lists.form if lists.form and lists.editing == row.id else none %}
+  {%- set shown = bad or row %}
+  <div class="blocklist-row">
+  <form method="post" action="{{ url_for('main.resolver_list', list_id=row.id, _anchor='lists') }}" class="blocklist-move">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <button type="submit" name="do" value="up" title="Higher priority" aria-label="Move {{ row.name }} up"{{ ' disabled' if loop.first }}>▲</button>
+    <button type="submit" name="do" value="down" title="Lower priority" aria-label="Move {{ row.name }} down"{{ ' disabled' if loop.last }}>▼</button>
+  </form>
+  <details class="blocklist"{{ ' open' if bad }}>
+    <summary><span class="pill pill-flag flag-{{ row.color }}">{{ row.name }}</span> {% with l = row, busy = lists.busy(row) %}{% include "parts/list_status.html" %}{% endwith %}</summary>
+    {%- if bad %}{% for e in lists.errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}{% endif %}
+    <form method="post" action="{{ url_for('main.resolver_list', list_id=row.id, _anchor='lists') }}" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="l-name-{{ row.id }}">Name</label>
+      <input id="l-name-{{ row.id }}" name="name" value="{{ shown.name }}" maxlength="60" required>
+      <label for="l-url-{{ row.id }}">Address</label>
+      <input id="l-url-{{ row.id }}" type="url" name="url" value="{{ shown.url }}" maxlength="500" required pattern="https://.*">
+      <label for="l-color-{{ row.id }}">Colour</label>
+      <select id="l-color-{{ row.id }}" name="color">
+        {%- for c in lists.colors %}
+        <option value="{{ c }}"{{ ' selected' if c == shown.color }}>{{ c | capitalize }}</option>
+        {%- endfor %}
+      </select>
+      <label><input type="checkbox" name="enabled" value="1"{{ ' checked' if shown.enabled }}> Use this list</label>
+      <div class="form-row">
+        <button class="button" type="submit" name="do" value="save">Save</button>
+        <button class="button button-quiet" type="submit" name="do" value="update" formnovalidate{{ ' disabled' if not row.enabled }}>Update now</button>
+        <button class="button button-quiet" type="submit" name="do" value="remove" formnovalidate>Remove</button>
+      </div>
+    </form>
+  </details>
+  </div>
+  {%- else %}
+  <p class="muted">No lists: nothing is flagged.</p>
+  {%- endfor %}
+  {%- set new = lists.form if lists.form and lists.editing is none else none %}
+  {%- if lists.rows | length < lists.max or new %}
+  <details class="blocklist"{{ ' open' if new }}>
+    <summary>Add a list</summary>
+    {%- if new %}{% for e in lists.errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}{% endif %}
+    <form method="post" action="{{ url_for('main.resolver_list_add', _anchor='lists') }}" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="l-name-new">Name</label>
+      <input id="l-name-new" name="name" value="{{ new.name if new }}" maxlength="60" required>
+      <label for="l-url-new">Address</label>
+      <input id="l-url-new" type="url" name="url" value="{{ new.url if new }}" maxlength="500" required pattern="https://.*" placeholder="https://">
+      <label for="l-color-new">Colour</label>
+      <select id="l-color-new" name="color">
+        {%- for c in lists.colors %}
+        <option value="{{ c }}"{{ ' selected' if c == (new.color if new else lists.next_color) }}>{{ c | capitalize }}</option>
+        {%- endfor %}
+      </select>
+      <p class="sub">A text file with one name per line; hosts files, dnsmasq and Adblock lists work too.</p>
+      <button class="button" type="submit">Add</button>
+    </form>
+  </details>
+  {%- endif %}
+  </div>
+</section>
+{%- for row in lists.doh %}
+{%- set bad = lists.form if lists.form and lists.editing == row.id else none %}
+<section class="section" id="doh">
+  <h2 class="subheading">DNS over HTTPS servers</h2>
+  <div class="panel">
+  <p class="muted">Honeypots can't reach these servers on port 443, so most programs fall back to plain DNS, which is logged. The firewall gets the list whenever it changes, with a few big servers always added. A server on no list looks like any other website and isn't caught.</p>
+  <details class="blocklist"{{ ' open' if bad }}>
+    <summary><strong>{{ row.name }}</strong> {% with l = row, busy = lists.busy(row) %}{% include "parts/list_status.html" %}{% endwith %}</summary>
+    {%- if bad %}{% for e in lists.errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}{% endif %}
+    <form method="post" action="{{ url_for('main.resolver_list', list_id=row.id, _anchor='doh') }}" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="l-url-{{ row.id }}">Address</label>
+      <input id="l-url-{{ row.id }}" type="url" name="url" value="{{ (bad or row).url }}" maxlength="500" required pattern="https://.*">
+      <p class="sub">A text file with one IPv4 address per line. Pick a list that leaves out shared addresses (Cloudflare's, for example): blocking those also blocks ordinary websites, and the files attackers download from them.</p>
+      <div class="form-row">
+        <button class="button" type="submit" name="do" value="save">Save</button>
+        <button class="button button-quiet" type="submit" name="do" value="update" formnovalidate>Update now</button>
+      </div>
+    </form>
+  </details>
+  </div>
+</section>
+{%- endfor %}

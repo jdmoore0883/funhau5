@@ -1,0 +1,51 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Deletes kept logs (the Midway's Logs page): one log folder whose
+# owner.json says "kept", and its quota lifted. A live honeypot's logs are
+# refused: they go with the honeypot's delete. Already gone is not an error.
+# In: honeypot_logs_folder (<segment>-<id>). Out: result.json {folder, deleted}.
+
+- name: Check the folder's name
+  ansible.builtin.assert:
+    that:
+      - honeypot_logs_folder | default('') is match('^(hp[0-9]{2}|dns)-[0-9]{1,12}$')
+    fail_msg: Not a log folder's name.
+    quiet: true
+
+- name: Which folder
+  ansible.builtin.set_fact:
+    hp_logs_path: "{{ honeypot_logs_dir }}/{{ honeypot_logs_folder }}"
+
+- name: Look for it
+  ansible.builtin.stat:
+    path: "{{ hp_logs_path }}"
+    follow: false
+  register: hp_logs_stat
+
+- name: Its owner file
+  ansible.builtin.slurp:
+    src: "{{ hp_logs_path }}/owner.json"
+  register: hp_logs_owner_raw
+  when: hp_logs_stat.stat.isdir | default(false)
+
+- name: Only kept logs
+  ansible.builtin.assert:
+    that:
+      - (hp_logs_owner_raw.content | b64decode | from_json).state | default('') == 'kept'
+    fail_msg: These aren't kept logs; a live honeypot's logs go with its delete.
+    quiet: true
+  when: hp_logs_stat.stat.isdir | default(false)
+
+- name: Delete them
+  ansible.builtin.include_tasks: _logs_remove.yml
+  when: hp_logs_stat.stat.isdir | default(false)
+
+- name: Write the result
+  ansible.builtin.copy:
+    dest: "{{ honeypot_out }}/result.json"
+    mode: "0600"
+    content: >-
+      {{ {'folder': honeypot_logs_folder,
+      'deleted': hp_logs_stat.stat.isdir | default(false)} | to_json }}

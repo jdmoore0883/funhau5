@@ -1,0 +1,50 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point expose: add forwards on the WANs (module-contract.md). In (from the
+# core): funhau5_input with segments, forwards (every forward the core wants
+# once this call is done, on every WAN: name, from, protocol, port, to,
+# to_port, catch_all) and change (the forwards this call is about: name and
+# from; every forward in change is in forwards). Every WAN named in change is brought in step with
+# forwards as a whole, so the order is the core's and the catch-all stays
+# last; WANs not named are left alone. Results: changed, detail; no
+# requests. Running it again changes nothing.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check the change
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.change | default(none) is sequence
+      - funhau5_input.change is not string
+      - funhau5_input.change | length > 0
+      - funhau5_input.change | rejectattr('name', 'defined') | list | length == 0
+      - funhau5_input.change | rejectattr('from', 'defined') | list | length == 0
+      - funhau5_input.change | map(attribute='name') | reject('in', funhau5_input.forwards | default([]) | map(attribute='name') | list) | list | length == 0
+    fail_msg: >-
+      expose needs change (the forwards it is about, with name and from), and forwards as they
+      should be afterwards (every forward in change is in forwards).
+    quiet: true
+
+- name: No changes yet
+  ansible.builtin.set_fact:
+    opn_pol_changed: false
+    opn_pol_detail: []
+
+- name: Bring the forwards in step
+  ansible.builtin.include_tasks: _forwards.yml
+  vars:
+    opn_fwd_wans: "{{ funhau5_input.change | map(attribute='from') | unique | list }}"
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_pol_changed | bool }}"
+      detail: "{{ opn_pol_detail | join(', ') if opn_pol_changed | bool else 'forwards unchanged' }}"
+      requests: []

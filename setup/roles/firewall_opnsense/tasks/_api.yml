@@ -1,0 +1,65 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): one call to OPNsense's API.
+# In:  opn_path (after /api/); opn_method (optional: GET or POST, default
+#      GET); opn_body (optional: sent as JSON with POST); opn_api from
+#      _input.yml.
+# Out: opn_status (HTTP code; -1 for no answer), opn_json (the answer, or {}),
+#      opn_wrong_cert (it showed another certificate), opn_note.
+# Through uri with our certificate as the only trusted one. If uri rejects
+# the certificate, curl checks its key pin instead: a match means uri just
+# didn't take our certificate (noted); a mismatch means another certificate.
+
+- name: "OPNsense API (uri): {{ opn_path }}"
+  ansible.builtin.uri:
+    url: "https://{{ opn_api.FIREWALL_HOST }}:{{ opn_api.FIREWALL_PORT }}/api/{{ opn_path }}"
+    url_username: "{{ opn_api.FIREWALL_KEY }}"
+    url_password: "{{ opn_api.FIREWALL_SECRET }}"
+    force_basic_auth: true
+    method: "{{ opn_method | default('GET') }}"
+    body: "{{ (opn_body | default({})) if opn_method | default('GET') == 'POST' else omit }}"
+    body_format: "{{ 'json' if opn_method | default('GET') == 'POST' else omit }}"
+    ca_path: "{{ funhau5_input.api.certificate_file }}"
+    validate_certs: true
+    timeout: 10
+    return_content: true
+  register: opn_uri
+  failed_when: false
+  no_log: true
+
+- name: Keep uri's answer
+  ansible.builtin.set_fact:
+    opn_status: "{{ opn_uri.status | default(-1) | int }}"
+    opn_json: "{{ opn_uri.json | default({}) }}"
+    opn_wrong_cert: false
+    opn_note: ""
+
+- name: If uri rejected the certificate, check its key pin with curl
+  when: opn_status | int == -1 and (opn_uri.msg | default('') | lower is search('certificate'))
+  block:
+    - name: "OPNsense API (curl, key pinned): {{ opn_path }}"
+      ansible.builtin.command:
+        argv: "{{ ['curl', '-sS', '--connect-timeout', '5', '--max-time', '30', '-k',
+          '--pinnedpubkey', 'sha256//' ~ opn_api.FIREWALL_PIN, '-K', '-', '-w', '\n%{http_code}',
+          '-X', opn_method | default('GET')]
+          + (['-H', 'Content-Type: application/json', '--data-binary', opn_body | default({}) | to_json]
+          if opn_method | default('GET') == 'POST' else [])
+          + ['https://' ~ opn_api.FIREWALL_HOST ~ ':' ~ opn_api.FIREWALL_PORT ~ '/api/' ~ opn_path] }}"
+        stdin: 'user = "{{ opn_api.FIREWALL_KEY }}:{{ opn_api.FIREWALL_SECRET }}"'
+      register: opn_curl
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep curl's answer
+      ansible.builtin.set_fact:
+        opn_wrong_cert: "{{ opn_curl.rc == 90 }}"
+        opn_status: "{{ (opn_curl.stdout | regex_search('[0-9]{3}$') | default('-1', true)) | int if opn_curl.rc == 0 else -1 }}"
+        opn_json: >-
+          {{ (opn_curl.stdout | regex_replace('\n?[0-9]{3}$', '') | from_json)
+          if (opn_curl.rc == 0 and (opn_curl.stdout | trim)[:1] == '{') else {} }}
+        opn_note: >-
+          {{ ('uri did not accept the firewall certificate (' ~ opn_uri.msg | default('') ~ '); its key pin matched')
+          if opn_curl.rc == 0 else '' }}

@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5's syslog listener (written by Stage 2; edits are overwritten).
+# The firewall's remote logging comes in on LAN 1 only, over TCP. Only
+# senders listed in {{ logs_syslog_senders }} as "firewall" are read; of
+# their lines, only the firewall log's WAN 2 lines are kept:
+#   - lines on WAN 2's interface ({{ fw_syslog_wan2 }}): visitors coming in;
+#   - lines on a honeypot segment's interface to an address outside
+#     Funhau5's own ranges: honeypots going out.
+# Everything else is dropped. The firewall module's manifest says which
+# fields hold the interface and the destination.
+
+module(load="imtcp" MaxSessions="{{ logs_syslog_max_sessions }}")
+
+lookup_table(name="funhau5_senders" file="{{ logs_syslog_senders }}" reloadOnHUP="on")
+
+template(name="funhau5_line" type="list") {
+    property(name="timereported" dateFormat="rfc3339")
+    constant(value=" ")
+    property(name="$!line")
+    constant(value="\n")
+}
+
+input(type="imtcp" address="{{ firewall_lan1_main }}" port="{{ firewall_log_port }}" ruleset="funhau5_firewall")
+
+ruleset(name="funhau5_firewall" queue.type="LinkedList" queue.size="20000") {
+    set $.class = lookup("funhau5_senders", $fromhost-ip);
+    if $.class != "firewall" then stop
+    if $programname != "{{ fw_syslog_log.program }}" then stop
+    set $!line = ltrim($msg);
+    set $.iface = field($!line, {{ fw_syslog_sep }}, {{ fw_syslog_log.interface_field | int }});
+    set $.dst = field($!line, {{ fw_syslog_sep }}, {{ fw_syslog_log.destination_field | int }});
+    set $.keep = "no";
+    if $.iface == "{{ fw_syslog_wan2 }}" then { set $.keep = "yes"; }
+{% for dev in fw_syslog_honeypots %}
+    if $.iface == "{{ dev }}"{% for p in logs_syslog_internal %} and not ($.dst startswith "{{ p }}"){% endfor %} then { set $.keep = "yes"; }
+{% endfor %}
+    if $.keep == "yes" then {
+        action(type="omfile" file="{{ logs_syslog_file }}" template="funhau5_line"
+            fileOwner="root" fileGroup="{{ honeypot_logs_parse_user }}" fileCreateMode="0640"
+            rotation.sizeLimit="{{ logs_syslog_roll_bytes }}"
+            rotation.sizeLimitCommand="{{ logs_syslog_roll }}")
+    }
+    stop
+}

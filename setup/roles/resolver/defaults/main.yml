@@ -1,0 +1,57 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The DNS resolver section: the honeypots' only DNS server (0r4c13), a small
+# container on its own segment behind the firewall. Nothing here is specific
+# to one firewall: the firewall module turns the rules below into its own.
+
+# The container on Proxmox (guests.md).
+resolver_name: 0r4c13
+resolver_tags: funhau5;resolver
+resolver_pool: funhau5
+resolver_description: "Funhau5: DNS resolver for the honeypots"
+resolver_cores: 1
+resolver_memory: 256
+resolver_swap: 256
+resolver_disk_gb: 2
+resolver_domain: internal
+# The template: Proxmox's own Debian 13 standard template, downloaded to the
+# local storage once and kept.
+resolver_template_storage: local
+resolver_template_name: debian-13-standard
+
+# Its segment (decided 2026-12-11): DNS, the top /30 of zone 2.
+resolver_segment: dns
+resolver_bridge_comment: Funhau5 DNS
+resolver_net: 198.19.255.252
+resolver_prefix: 30
+resolver_fw: 198.19.255.253
+resolver_address: 198.19.255.254
+# MACs (mac-addresses.md; this segment is never seen by a honeypot): the
+# firewall's NIC "facade", the resolver's "sealed", each plus three random
+# bytes, made once.
+resolver_fw_mac_prefix: "FA:CA:DE"
+resolver_mac_prefix: "5E:A1:ED"
+
+# How the main server reaches it (decided 2026-12-11): one lasting SSH key
+# for one user there, held by root here. Used to set it up, change its list
+# of honeypots that get replies and its upstream. Its log is streamed by another account (manifest.yml).
+resolver_user: stagemanager
+resolver_key_file: /etc/funhau5/secrets/resolver-ssh
+resolver_dir: /etc/funhau5/resolver
+resolver_known_hosts: "{{ resolver_dir }}/known_hosts"
+resolver_core_file: "{{ resolver_dir }}/core.json"
+resolver_ssh_timeout: 300
+
+# Upstream, until the Midway changes it: empty means it looks names up itself
+# (recursion, out through WAN 2); otherwise the DNS servers to forward to.
+# The Midway's choice is kept in the file (upstream.yml) and wins; every user
+# here may read it, so the Midway can show it.
+resolver_upstream: []
+resolver_upstream_file: "{{ resolver_dir }}/upstream.json"
+# The name looked up to check that it works.
+resolver_check_name: debian.org
+
+# How long its query log (dnstap) is kept inside it, in days.
+resolver_log_days: 30

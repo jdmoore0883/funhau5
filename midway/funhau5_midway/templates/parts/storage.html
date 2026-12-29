@@ -1,0 +1,71 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A honeypot's storage (T-075): before Install, its total need and whether
+    it fits (row.need, row.storage); once installed, its own lines in the
+    ledger (storage_lines). #}
+<section class="section" id="storage">
+  <h2 class="subheading">Storage</h2>
+  <div class="panel">
+  {%- if not dev.installed and row.need %}
+    {%- set n = row.need %}
+    <p class="sub">What it needs, in total, to be installed with its settings. Space is counted by what is set aside, not by what is written.</p>
+    {%- if n.kept %}
+    <p class="sub">It carries on in its kept logs (<a href="{{ url_for('main.log_page', folder=n.kept) }}">{{ n.kept }}</a>), which have {{ n.kept_bytes | nbytes }} set aside already: only more than that is needed.</p>
+    {%- endif %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>For</th><th>Where</th><th class="num">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Its logs (its retention's size)</td><td>Log disk</td><td class="num">{{ n.figure | nbytes }}</td></tr>
+          <tr><td>Raw files not yet parsed</td><td>Log disk</td><td class="num">{{ n.raw | nbytes }}</td></tr>
+          <tr><td>Export cache</td><td>Log disk</td><td class="num">{{ n.cache | nbytes }}</td></tr>
+          <tr><td><strong>Log disk in all</strong>{% if n.kept %}<div class="sub">{{ n.folder | nbytes }}, less the {{ n.kept_bytes | nbytes }} its kept logs have</div>{% endif %}</td><td>Log disk</td><td class="num"><strong>{{ n.logs | nbytes }}</strong></td></tr>
+          <tr><td>Its guest's disk</td><td>{{ data.ledger.guest.name if data.ledger.guest else 'Guest storage' }}</td><td class="num">{{ n.disk | nbytes }}</td></tr>
+          <tr><td>Its clean backup (a guess until it is made)</td><td>{{ data.ledger.files.name if data.ledger.files else 'local' }}</td><td class="num">{{ n.backup | nbytes }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    {%- set c = row.storage %}
+    {%- if c %}
+    {%- if c.ok is not true %}<p class="alert" role="alert">{{ c.reason }}</p>{% endif %}
+    {%- if c.lines %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Storage</th><th class="num">Needed</th><th class="num">Left to allot</th><th class="num">Short</th></tr></thead>
+        <tbody>
+          {%- for l in c.lines %}
+          <tr>
+            <td>{{ l.where }}{% if l.grow %}<div class="sub">grows by {{ l.grow | nbytes }} at Install, taken from {{ data.ledger.guest.name }}</div>{% endif %}</td>
+            <td class="num">{{ l.needed | nbytes }}</td>
+            <td class="num">{{ l.available | nbytes }}</td>
+            <td class="num{% if l.short and not l.grow %} check-failed{% endif %}">{{ l.short | nbytes if l.short else '–' }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+    {%- if c.ok %}<p class="sub">It fits{% if c.grow %}: the log disk grows to {{ c.logs_disk_gb }} GiB first{% endif %}.</p>{% endif %}
+    {%- endif %}
+  {%- elif storage_lines %}
+    <p class="sub">What is set aside for it.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>What</th><th>Where</th><th class="num">Size</th></tr></thead>
+        <tbody>
+          {%- for l in storage_lines %}
+          <tr>
+            <td>{{ l.what | capitalize }}{% if l.name %}<div class="sub">{{ l.name }}</div>{% endif %}{% if l.figure %}<div class="sub">{{ l.figure | nbytes }} of logs, {{ l.raw | nbytes }} for raw files, {{ l.cache | nbytes }} of export cache</div>{% endif %}</td>
+            <td>{{ l.where }}</td>
+            <td class="num">{{ l.bytes | nbytes }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+  {%- else %}
+    <p class="sub">Its storage can't be read just now.</p>
+  {%- endif %}
+    <p class="sub"><a href="{{ url_for('main.host_page') }}">All storage on the Proxmox host</a></p>
+  </div>
+</section>

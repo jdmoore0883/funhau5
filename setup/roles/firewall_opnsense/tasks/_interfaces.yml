@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): which OPNsense interface (lan, wan, optN) sits
+# on which NIC (vtnetN), its description, its IPv4 address, how it gets it
+# (link_type: dhcp, static, ...) and its gateways.
+# Out: opn_ifs (device: {identifier, description, addr4, link_type, gateways}).
+
+- name: Ask OPNsense for its interfaces
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: interfaces/overview/interfaces_info
+
+- name: Stop if OPNsense didn't list them
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its interfaces (answer {{ opn_status }})."
+  when: opn_status | int != 200
+
+- name: Keep the assigned interfaces
+  ansible.builtin.set_fact:
+    opn_ifs: >-
+      {{ dict((opn_json.rows if opn_json is mapping else opn_json) | default([])
+      | selectattr('device', 'defined') | selectattr('identifier', 'defined') | rejectattr('identifier', 'equalto', '')
+      | map(attribute='device')
+      | zip((opn_json.rows if opn_json is mapping else opn_json) | default([])
+      | selectattr('device', 'defined') | selectattr('identifier', 'defined') | rejectattr('identifier', 'equalto', '')
+      | map('dict2items') | map('selectattr', 'key', 'in', ['identifier', 'description', 'addr4', 'link_type', 'gateways'])
+      | map('items2dict'))) }}

@@ -1,0 +1,73 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One Proxmox API call, then a wait for the task it started (if any).
+# In:  pve_method (GET, POST, PUT, DELETE), pve_path (after /api2/json),
+#      pve_form (optional: form fields), pve_allow_fail (optional: an
+#      error answer doesn't stop the run; fw_pve_status says what came).
+# Out: pve_data (the answer's "data").
+# Through Ansible's uri module with Proxmox's certificate as the only trusted
+# one; or, if uri won't accept that certificate (proxmox.yml decides once),
+# through curl with the certificate's key pinned. The token is never on a
+# command line, and these tasks never show it (no_log).
+
+- name: "Proxmox API (uri): {{ pve_method }} {{ pve_path }}"
+  ansible.builtin.uri:
+    url: "{{ fw_pve_url }}{{ pve_path }}"
+    method: "{{ pve_method }}"
+    headers:
+      Authorization: "PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"
+    body: "{{ pve_form if (pve_form | default({}) | length > 0) else omit }}"
+    body_format: form-urlencoded
+    ca_path: "{{ fw_pve_ca }}"
+    validate_certs: true
+    timeout: 60
+    return_content: true
+  register: fw_pve_uri
+  failed_when: false
+  no_log: true
+  check_mode: false
+  when: fw_pve_via == 'uri'
+
+- name: "Proxmox API (curl): {{ pve_method }} {{ pve_path }}"
+  ansible.builtin.command:
+    argv: "{{ ['curl', '-sS', '-X', pve_method, '--connect-timeout', '10', '--max-time', '120',
+      '-k', '--pinnedpubkey', 'sha256//' ~ fw_pve_pin, '-K', '-', '-w', '\n%{http_code}']
+      + (['--data-urlencode'] | product((pve_form | default({})).items() | map('join', '=') | list) | flatten | list)
+      + [fw_pve_url ~ pve_path] }}"
+    stdin: 'header = "Authorization: PVEAPIToken={{ fw_pve.PVE_TOKEN_ID }}={{ fw_pve.PVE_TOKEN_SECRET }}"'
+  register: fw_pve_curl
+  changed_when: false
+  failed_when: false
+  no_log: true
+  check_mode: false
+  when: fw_pve_via == 'curl'
+
+- name: Read the answer
+  ansible.builtin.set_fact:
+    fw_pve_status: "{{ (fw_pve_uri.status | default(-1)) if fw_pve_via == 'uri'
+      else (fw_pve_curl.stdout | default('') | regex_search('[0-9]{3}$') | default('0', true)) }}"
+    fw_pve_body: "{{ (fw_pve_uri.content | default('')) if fw_pve_via == 'uri'
+      else (fw_pve_curl.stdout | default('') | regex_replace('\\n?[0-9]{3}$', '')) }}"
+    fw_pve_error: "{{ (fw_pve_uri.msg | default('')) if fw_pve_via == 'uri' else (fw_pve_curl.stderr | default('')) }}"
+
+- name: Stop if Proxmox refused the call
+  ansible.builtin.fail:
+    msg: >-
+      Proxmox API: {{ pve_method }} {{ pve_path }} answered HTTP {{ fw_pve_status }}:
+      {{ ((fw_pve_body | from_json).errors | default((fw_pve_body | from_json).message | default(fw_pve_body)))
+      if ((fw_pve_body | trim)[:1] == '{') else (fw_pve_body | default(fw_pve_error, true) | truncate(400)) }}
+  when: (fw_pve_status | int < 200 or fw_pve_status | int > 299) and not pve_allow_fail | default(false) | bool
+
+- name: Keep the answer's data
+  ansible.builtin.set_fact:
+    pve_data: >-
+      {{ (fw_pve_body | from_json).data if ((fw_pve_body | trim)[:1] == '{'
+      and fw_pve_status | int >= 200 and fw_pve_status | int <= 299) else none }}
+
+- name: Wait for the Proxmox task
+  ansible.builtin.include_tasks: pve_wait.yml
+  vars:
+    pve_upid: "{{ pve_data }}"
+  when: pve_data is string and pve_data is match('^UPID:')

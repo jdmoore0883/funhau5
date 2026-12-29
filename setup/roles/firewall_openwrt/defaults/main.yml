@@ -1,0 +1,16 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+
+# The helper that does the work (files/openwrt-uci.py), and the Python it runs on.
+openwrt_python: /usr/bin/python3
+openwrt_helper: "{{ role_path }}/files/openwrt-uci.py"
+
+# Where build's files go in the container's root file system (the core puts
+# them there, owned by the container's root, before the first start).
+openwrt_rootfs_files:
+  - {name: setup.sh, path: /etc/uci-defaults/90-funhau5, mode: "0600", secret: true}
+  - {name: uhttpd.crt, path: /etc/uhttpd.crt, mode: "0644", secret: false}
+  - {name: uhttpd.key, path: /etc/uhttpd.key, mode: "0600", secret: true}
+  - {name: acl.json, path: /usr/share/rpcd/acl.d/funhau5.json, mode: "0644", secret: false}
+  - {name: rpcd-funhau5.uc, path: /usr/share/rpcd/ucode/funhau5, mode: "0644", secret: false}

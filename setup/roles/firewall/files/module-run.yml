@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Runs one entry point of a firewall module, as the module's own user. Started
+# by funhau5-module-run (never directly), which passes:
+#   funhau5_module       - the module's role
+#   funhau5_entry_point  - the task file to run (tasks/<entry point>.yml)
+#   funhau5_handover     - the handover folder: in/ (input), out/ (results)
+# and the core's input (in/input.yml) as extra variables.
+
+- name: Funhau5 firewall module
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    - name: Check the variables from funhau5-module-run
+      ansible.builtin.assert:
+        that:
+          - funhau5_module is match('^[a-z][a-z0-9_]*$')
+          - funhau5_entry_point is match('^[a-z][a-z0-9_]*$')
+          - funhau5_handover is match('^/run/funhau5-handover/')
+        fail_msg: Start module entry points with funhau5-module-run.
+        quiet: true
+
+    - name: "Run the entry point: {{ funhau5_module }} {{ funhau5_entry_point }}"
+      ansible.builtin.include_role:
+        name: "{{ funhau5_module }}"
+        tasks_from: "{{ funhau5_entry_point }}"

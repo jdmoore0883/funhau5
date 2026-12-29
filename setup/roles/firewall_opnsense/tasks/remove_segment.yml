@@ -1,0 +1,173 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point remove_segment: take one internal segment off the firewall,
+# the reverse of add_segment: its filter rules, source NAT rules and
+# redirects (groups "Funhau5 <SEGMENT>"), then its interface assignment. The NIC itself is the
+# core's (Proxmox). In (from the core): funhau5_input with segments, and
+# segment (name, role, nic). Results: changed, detail; no requests. A segment
+# that is already gone is not an error: running it again changes nothing.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check the segment
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.segment is mapping
+      - funhau5_input.segment.name | default('') is match('^[a-z][a-z0-9]{0,15}$')
+      - funhau5_input.segment.role | default('') in ['resolver', 'honeypot']
+      - funhau5_input.segment.nic | default('') | string is match('^[0-9]+$')
+      - funhau5_input.segments | selectattr('name', 'equalto', funhau5_input.segment.name) | list | length == 1
+    fail_msg: >-
+      remove_segment takes an internal segment (resolver or honeypot) that is also listed in segments.
+    quiet: true
+
+- name: Keep the segment's names
+  ansible.builtin.set_fact:
+    opn_seg_if: "vtnet{{ funhau5_input.segment.nic | int }}"
+    opn_seg_descr: "{{ funhau5_input.segment.name | upper }}"
+    opn_pol_changed: false
+    opn_pol_detail: []
+
+- name: "Remove the filter rules for segment {{ opn_seg_descr }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_group: "{{ opn_seg_descr }}"
+    opn_sync_base: 0
+    opn_sync_rules: []
+
+- name: "Remove the source NAT rules for segment {{ opn_seg_descr }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_api: source_nat
+    opn_sync_group: "{{ opn_seg_descr }}"
+    opn_sync_base: 0
+    opn_sync_rules: []
+
+- name: The port forward API's fields
+  ansible.builtin.include_tasks: _dnat_fields.yml
+  vars:
+    opn_dnat_required: false
+
+- name: "Remove the redirects for segment {{ opn_seg_descr }}"
+  ansible.builtin.include_tasks: _rules_sync.yml
+  vars:
+    opn_sync_api: d_nat
+    opn_sync_descr: "{{ opn_dnat.descr }}"
+    opn_sync_seq: "{{ opn_dnat.seq }}"
+    opn_sync_group: "{{ opn_seg_descr }}"
+    opn_sync_base: 0
+    opn_sync_rules: []
+  when: opn_dnat_ok | bool
+
+- name: Apply the rules
+  when: opn_pol_changed | bool
+  block:
+    - name: Apply the firewall rules
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: firewall/filter/apply
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply them
+      ansible.builtin.fail:
+        msg: "The firewall didn't apply the rules (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) != 'ok'
+
+- name: Ask OPNsense for its interface assignments
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: interfaces/assignment/search_item
+
+- name: Stop if this OPNsense has no assignment API
+  ansible.builtin.fail:
+    msg: >-
+      The firewall has no interface assignment API (answer {{ opn_status }}); this module
+      needs OPNsense 26.7 or later.
+  when: opn_status | int != 200
+
+# Only an assignment that is both on this NIC and carries this segment's
+# name is removed: never another segment's, whatever the core passed.
+- name: Find the segment's assignment
+  ansible.builtin.set_fact:
+    opn_seg_rows: >-
+      {{ opn_json.rows | default([]) | selectattr('descr', 'defined') | selectattr('descr', 'equalto', opn_seg_descr)
+      | selectattr('if', 'defined') | selectattr('if', 'equalto', opn_seg_if) | list
+      + opn_json.rows | default([]) | selectattr('descr', 'defined') | selectattr('descr', 'equalto', opn_seg_descr)
+      | rejectattr('if', 'defined') | selectattr('device', 'defined') | selectattr('device', 'equalto', opn_seg_if) | list }}
+
+- name: Remove the assignment
+  when: opn_seg_rows | length > 0
+  block:
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        opn_seg_id: "{{ opn_seg_rows[0].uuid | default(opn_seg_rows[0].identifier | default('')) }}"
+
+    # OPNsense locks an assigned interface against removal; the lock stays on
+    # while the segment exists and comes off only here.
+    - name: Read the assignment
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "interfaces/assignment/get_item/{{ opn_seg_id }}"
+
+    - name: Unlock it
+      when: (opn_json.interface | default({})).lock | default('0') | string == '1'
+      block:
+        - name: "Unlock {{ opn_seg_descr }}"
+          ansible.builtin.include_tasks: _api.yml
+          vars:
+            opn_path: "interfaces/assignment/set_item/{{ opn_seg_id }}"
+            opn_method: POST
+            opn_body:
+              interface:
+                lock: "0"
+
+        - name: Stop if OPNsense didn't unlock it
+          ansible.builtin.fail:
+            msg: >-
+              The firewall didn't unlock the assignment {{ opn_seg_descr }} (answer {{ opn_status }}):
+              {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+          when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: "Remove {{ opn_seg_descr }} ({{ opn_seg_if }})"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "interfaces/assignment/del_item/{{ opn_seg_id }}"
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't remove it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't remove the assignment {{ opn_seg_descr }} (answer {{ opn_status }}):
+          {{ opn_json | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'deleted'
+
+    - name: Apply it
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: interfaces/assignment/reconfigure
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply it
+      ansible.builtin.fail:
+        msg: "The firewall didn't apply the assignment change (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower) != 'ok'
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_pol_changed | bool or opn_seg_rows | length > 0 }}"
+      detail: >-
+        {{ ((['rules removed'] if opn_pol_changed | bool else [])
+        + (['interface ' ~ opn_seg_descr ~ ' (' ~ opn_seg_if ~ ') removed'] if opn_seg_rows | length > 0 else []))
+        | join('; ') | default('already gone', true) }}
+      requests: []

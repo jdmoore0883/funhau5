@@ -1,0 +1,43 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point update_lists: bring named lists of addresses and networks up to
+# date; every rule that uses one follows at once, no rule is touched. In
+# (from the core): funhau5_input with segments and lists (networks only, not
+# segment names). A list no rule uses yet is kept for later. Results:
+# changed, detail. Running it again changes nothing.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check the lists
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.lists is mapping
+      - funhau5_input.lists | length > 0
+      - funhau5_input.lists | dict2items | map(attribute='value') | select('equalto', []) | list | length == 0
+    fail_msg: update_lists needs lists, none of them empty.
+    quiet: true
+
+- name: No changes yet
+  ansible.builtin.set_fact:
+    opn_pol_changed: false
+    opn_pol_detail: []
+
+- name: Lists as aliases
+  ansible.builtin.include_tasks: _alias.yml
+  loop: "{{ funhau5_input.lists.keys() | list }}"
+  loop_control:
+    loop_var: opn_alias_list
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_pol_changed | bool }}"
+      detail: "{{ opn_pol_detail | join(', ') if opn_pol_changed | bool else 'lists unchanged' }}"
+      requests: []

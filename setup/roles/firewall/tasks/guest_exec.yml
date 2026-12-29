@@ -1,0 +1,94 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The guest_exec request (module-contract.md): run one command inside the
+# firewall VM through its guest agent, its input from a file the module left
+# in out/, then wait for it. Only the firewall VM, never another guest:
+# Proxmox gives the token the right to run commands (VM.GuestAgent.
+# Unrestricted) only in the firewall's own pool (T-034). A long command line
+# makes the agent fail, so everything goes in on stdin.
+# In:  ge (the request: command, stdin, timeout), fw_out_dir, fw_vmid, fw_pve.
+# Out: fw_results, its changed and detail replaced by the command's, when its
+#      output is one JSON object.
+
+- name: Check the request
+  ansible.builtin.assert:
+    that:
+      - mc_module | default(firewall_module) == firewall_module
+      - fw_vmid | default('') | string is match('^[0-9]+$')
+      - ge is mapping
+      - ge.keys() | difference(['command', 'stdin', 'timeout']) | length == 0
+      - ge.command | default('') is string and ge.command is match('^/[A-Za-z0-9._/-]{1,200}$')
+      - ge.command is not search('[.][.]')
+      - ge.stdin | default('') is string and ge.stdin is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+      - ge.timeout | default(60) | int >= 1 and ge.timeout | default(60) | int <= firewall_guest_exec_timeout
+    fail_msg: >-
+      The firewall module's guest_exec request is malformed: it needs command (a full path), stdin (a file
+      it left in out/) and timeout (1 to {{ firewall_guest_exec_timeout }} seconds), for the firewall VM only.
+    quiet: true
+
+- name: Look at the command's input file
+  ansible.builtin.stat:
+    path: "{{ fw_out_dir }}/{{ ge.stdin }}"
+    follow: false
+  register: fw_ge_stat
+
+- name: Stop if it isn't a small, plain file
+  ansible.builtin.fail:
+    msg: "The firewall module's guest_exec input ({{ ge.stdin }}) isn't a plain file of at most 64 KiB in out/."
+  when: not fw_ge_stat.stat.exists or not fw_ge_stat.stat.isreg or fw_ge_stat.stat.size > 65536
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ fw_out_dir }}/{{ ge.stdin }}"
+  register: fw_ge_input
+  no_log: true
+
+- name: Start the command in the firewall VM
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/agent/exec"
+    pve_form:
+      command: "{{ ge.command }}"
+      input-data: "{{ fw_ge_input.content | b64decode }}"
+
+- name: Keep its process number
+  ansible.builtin.set_fact:
+    fw_ge_pid: "{{ pve_data.pid | default('') | string }}"
+    fw_ge_done: false
+    fw_ge_status: {}
+    fw_ge_input: {}
+
+- name: Stop if the agent didn't start it
+  ansible.builtin.fail:
+    msg: "The firewall VM's guest agent didn't start {{ ge.command }}."
+  when: fw_ge_pid is not match('^[0-9]+$')
+
+- name: Wait for it to finish
+  ansible.builtin.include_tasks: guest_exec_wait.yml
+  loop: "{{ range(ge.timeout | default(60) | int) | list }}"
+  loop_control:
+    loop_var: fw_ge_try
+    label: "{{ fw_ge_try }}"
+
+- name: Stop if it didn't finish in time
+  ansible.builtin.fail:
+    msg: "{{ ge.command }} in the firewall VM didn't finish within {{ ge.timeout | default(60) }} seconds."
+  when: not fw_ge_done | bool
+
+- name: Stop if it failed
+  ansible.builtin.fail:
+    msg: >-
+      {{ ge.command }} in the firewall VM ended with {{ fw_ge_status.exitcode | default('no exit code') }}:
+      {{ (fw_ge_status['err-data'] | default('') ~ ' ' ~ fw_ge_status['out-data'] | default('')) | trim | truncate(400) }}
+  when: fw_ge_status.exitcode | default(-1) | int != 0
+
+- name: Take its answer
+  ansible.builtin.set_fact:
+    fw_results: >-
+      {{ fw_results | combine(fw_ge_answer | dict2items | selectattr('key', 'in', ['changed', 'detail']) | items2dict) }}
+  vars:
+    fw_ge_out: "{{ (fw_ge_status['out-data'] | default(''))[:firewall_guest_exec_output] | trim }}"
+    fw_ge_answer: "{{ (fw_ge_out | from_json) if fw_ge_out[:1] == '{' else {} }}"

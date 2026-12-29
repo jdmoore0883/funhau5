@@ -1,0 +1,77 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Park a segment's bridge as a spare: the firewall module removes the
+# segment (rules, NAT, interface: remove_segment), the firewall's NIC on it
+# goes link down, and the bridge's comment becomes "Funhau5 spare". Nothing
+# is deleted: removing a NIC from the middle would renumber the firewall's
+# later NICs after its next restart, and a spare is reused by the next
+# segment without a restart.
+# In: sg_id, sg_name, sg_bridge, fw_check_input; reads the firewall VM's
+#     config again (it may have changed in this run).
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Find the firewall's NIC on the bridge
+  ansible.builtin.set_fact:
+    sg_park_cfg: "{{ pve_data }}"
+    sg_park_netn: >-
+      {{ pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$')
+      | selectattr('value', 'search', 'bridge=' ~ sg_bridge ~ '(,|$)')
+      | map(attribute='key') | first | default('') }}
+
+- name: "Ask the module to remove segment {{ sg_name }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: module_call.yml
+    mc_entry: remove_segment
+    mc_input: >-
+      {{ fw_check_input | combine({
+      'segments': fw_check_input.segments | rejectattr('name', 'equalto', sg_id) | list
+        + [{'name': sg_id, 'role': 'honeypot', 'nic': sg_park_netn | regex_replace('^net', '') | int}],
+      'segment': {'name': sg_id, 'role': 'honeypot', 'nic': sg_park_netn | regex_replace('^net', '') | int}}) }}
+  when: sg_park_netn != ''
+
+- name: "Segment {{ sg_name }} removed from the firewall"
+  ansible.builtin.debug:
+    msg: "Segment {{ sg_name }}: {{ fw_results.detail | default('removed') }}"
+  changed_when: fw_results.changed | default(false) | bool
+  when: sg_park_netn != ''
+
+- name: "Link down on {{ sg_park_netn }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+    pve_form: "{{ {sg_park_netn: sg_park_cfg[sg_park_netn] ~ ',link_down=1'} }}"
+  when: sg_park_netn != '' and sg_park_cfg[sg_park_netn] is not search('(^|,)link_down=1')
+
+- name: "Mark {{ sg_bridge }} as a spare"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network/{{ sg_bridge }}"
+    pve_form:
+      type: bridge
+      autostart: 1
+      comments: "{{ segment_spare_comment }}"
+
+- name: Apply the host's network settings
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+- name: "Parked the bridge"
+  ansible.builtin.debug:
+    msg: "Parked {{ sg_bridge }}{{ ' and the firewall NIC ' ~ sg_park_netn if sg_park_netn != '' else '' }} as a spare."
+  changed_when: true

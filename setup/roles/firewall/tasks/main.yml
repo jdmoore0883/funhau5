@@ -1,0 +1,166 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The firewall section (the core's part, as root, with the Proxmox token):
+#   1. installs the module split: the stagemanager user, the key folder, the
+#      module runner and the firewall module (read-only, under /opt/funhau5);
+#   2. connects to Proxmox (certificate checked against Stage 1's
+#      fingerprint) and finds this VM;
+#   3. adds the LAN 1 and transit bridges and this VM's NIC on LAN 1
+#      (203.0.113.10, replies routed back through the gatekeeper), unless
+#      already there;
+#   4. finds the gatekeeper (g473k33p3r, T-071: WAN 1 and LAN 1) and keeps it,
+#      or builds it (a container from a one-time template with its module's
+#      first-boot files), waits for it, brings its rules and WAN 1's forwards
+#      in step;
+#   5. finds the firewall VM (p4ch1nk0: the transit link as its uplink, WAN 2)
+#      and keeps it, or builds it: image, secrets, the module's build (as
+#      stagemanager), uploads, the VM;
+#   6. waits until the module says the firewall is ready, removes the
+#      first-boot files;
+#   7. WAN 2 (the honeypots' way in and out): adds its NIC to an older
+#      firewall, has the module assign it (restarting the firewall if the
+#      module asks);
+#   8. the guest agent, if the module offers it (restarting an older firewall
+#      once), remote logging, then asks the module for its status, gives the
+#      gatekeeper WAN 2's address (its hairpin guard), writes the summary.
+# Proxmox is the record (no state file). If a run fails, a firewall VM or
+# gatekeeper it built is kept for diagnostics (for now; --delete-failed-vm
+# undoes it), else
+# what it made is undone (cleanup.yml). In a dry run (--check) it stops after
+# finding what is there, and says what it would do.
+
+- name: Firewall section
+  block:
+    - name: Keep the work folders
+      ansible.builtin.set_fact:
+        fw_workdir: "{{ funhau5_setup_dir }}/firewall"
+        fw_summary_file: "{{ funhau5_setup_dir }}/firewall-summary.txt"
+
+    - name: Remove the last run's firewall summary
+      ansible.builtin.file:
+        path: "{{ fw_summary_file }}"
+        state: absent
+
+    - name: The module split
+      ansible.builtin.include_tasks: install.yml
+
+    - name: Add a temporary folder (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: funhau5-firewall.
+      register: fw_tmp_dir
+      check_mode: false
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ fw_tmp_dir.path }}"
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: proxmox.yml
+
+    - name: Build, or undo what this run made
+      block:
+        - name: This VM
+          ansible.builtin.include_tasks: find_self.yml
+
+        - name: LAN 1 bridge
+          ansible.builtin.include_tasks: lan1.yml
+
+        - name: Transit bridge
+          ansible.builtin.include_tasks: transit.yml
+
+        - name: This VM's LAN 1 NIC
+          ansible.builtin.include_tasks: main_nic.yml
+
+        - name: Proxmox on LAN 1
+          ansible.builtin.include_tasks: pve_lan1.yml
+
+        - name: The gatekeeper's input
+          ansible.builtin.include_tasks: gk_inputs.yml
+
+        - name: Gatekeeper
+          ansible.builtin.include_tasks: gk_find.yml
+
+        - name: Keep the gatekeeper
+          ansible.builtin.include_tasks: gk_keep.yml
+          when: not ansible_check_mode and gk_vmid != ''
+
+        - name: Build the gatekeeper
+          ansible.builtin.include_tasks: gk_build.yml
+          when: not ansible_check_mode and gk_vmid == ''
+
+        - name: Wait for the gatekeeper
+          ansible.builtin.include_tasks: gk_ready.yml
+          when: not ansible_check_mode
+
+        - name: The gatekeeper's rules and WAN 1's forwards
+          ansible.builtin.include_tasks: gk_policy.yml
+          when: not ansible_check_mode
+
+        - name: Firewall VM
+          ansible.builtin.include_tasks: find_firewall.yml
+
+        - name: Keep the firewall VM
+          ansible.builtin.include_tasks: keep.yml
+          when: not ansible_check_mode and fw_vmid != ''
+
+        - name: Build the firewall VM
+          ansible.builtin.include_tasks: build.yml
+          when: not ansible_check_mode and fw_vmid == ''
+
+        - name: Wait for the firewall
+          ansible.builtin.include_tasks: ready.yml
+          when: not ansible_check_mode
+
+        - name: WAN 2
+          ansible.builtin.include_tasks: wan2.yml
+          when: not ansible_check_mode
+
+        - name: The firewall's uplink rules
+          ansible.builtin.include_tasks: uplink_rules.yml
+          when: not ansible_check_mode
+
+        - name: The guest agent
+          ansible.builtin.include_tasks: agent.yml
+          when: not ansible_check_mode and 'guest_agent' in fw_manifest.entry_points | default([])
+
+        - name: Remote logging
+          ansible.builtin.include_tasks: logging.yml
+          when: not ansible_check_mode and 'set_logging' in fw_manifest.entry_points | default([])
+
+        - name: The firewall's status
+          ansible.builtin.include_tasks: check.yml
+          when: not ansible_check_mode
+
+        - name: The gatekeeper's hairpin guard (WAN 2's address)
+          ansible.builtin.include_tasks: gk_lists.yml
+          when: not ansible_check_mode
+
+        - name: Share the certificates with Firefox
+          ansible.builtin.include_tasks: browser_certs.yml
+          when: not ansible_check_mode
+
+        - name: Summary
+          ansible.builtin.include_tasks: summary.yml
+          when: not ansible_check_mode
+
+      rescue:
+        - name: Clean up after the failure
+          ansible.builtin.include_tasks: cleanup.yml
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: >-
+              The firewall section stopped: {{ ansible_failed_result.msg | default('a step failed') }}
+              {{ 'The new firewall VM or gatekeeper was kept for diagnostics (see above).' if fw_keep_failed | default(false) | bool
+              else 'What this run had made was undone (see above).' }} Details are in {{ funhau5_log | default('the log') }}.
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ fw_tmp }}"
+        state: absent
+      when: fw_tmp is defined
+      check_mode: false

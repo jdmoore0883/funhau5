@@ -1,0 +1,45 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Remote logging: the module sends the firewall log to the main server's
+# syslog listener (its LAN 1 address). Only for a module with the entry point
+# set_logging; called on every run (a second call changes nothing). The
+# module's answer, each segment's name in the firewall log, is kept for the
+# listener's WAN 2 filter.
+
+- name: Ask the module to send the firewall log to the main server
+  ansible.builtin.include_tasks: module_call.yml
+  vars:
+    mc_entry: set_logging
+    mc_input: >-
+      {{ fw_check_input | combine({'logging': {'address': firewall_lan1_main,
+      'port': firewall_log_port | int, 'transport': firewall_log_transport}}) }}
+
+- name: Stop if the module didn't name the WAN 2 interface
+  ansible.builtin.fail:
+    msg: >-
+      The firewall module set up remote logging but didn't say what the firewall log calls
+      WAN 2 (it said: {{ fw_results.interfaces | default({}) | to_json }}).
+  when: fw_results.interfaces.wan2 | default('') == ''
+
+- name: Keep its answer for the listener (root only)
+  ansible.builtin.copy:
+    dest: "{{ firewall_log_file }}"
+    content: >-
+      {{ {'vmid': fw_vmid | int, 'name': firewall_name, 'module': firewall_module,
+      'address': firewall_lan1_main, 'port': firewall_log_port | int,
+      'transport': firewall_log_transport,
+      'interfaces': fw_results.interfaces} | to_nice_json(indent=2) }}
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Keep what the module did
+  ansible.builtin.set_fact:
+    fw_log_detail: "{{ fw_results.detail | default('set up') }}"
+
+- name: "Remote logging"
+  ansible.builtin.debug:
+    msg: "Remote logging: {{ fw_log_detail }}"
+  changed_when: fw_results.changed | default(false) | bool

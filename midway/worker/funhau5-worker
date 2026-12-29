@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""The Midway's job worker (service funhau5-worker, user roustabout)."""
+
+from funhau5_midway.worker import main
+
+if __name__ == "__main__":
+    main()

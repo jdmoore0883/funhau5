@@ -1,0 +1,66 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Deletes every kept log folder of one module (part of a purge, T-079):
+# each hpNN-<id> whose owner.json names the module and says "kept", its
+# quota lifted. Refused while the module has a live folder: its honeypot
+# goes first (the runner deletes it, logs and all). None is not an error.
+# In: honeypot_module. Out: result.json {module, deleted: [folders]}.
+
+- name: Check the module's name
+  ansible.builtin.assert:
+    that:
+      - honeypot_module | default('') is match('^honeypot_[a-z0-9_]+$')
+    fail_msg: honeypot_module must be a honeypot module's name.
+    quiet: true
+
+- name: List the honeypots' log folders
+  ansible.builtin.find:
+    paths: "{{ honeypot_logs_dir }}"
+    patterns: "hp[0-9][0-9]-*"
+    file_type: directory
+  register: hp_purge_dirs
+
+- name: Read their owner files
+  ansible.builtin.slurp:
+    src: "{{ item.path }}/owner.json"
+  loop: "{{ hp_purge_dirs.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: hp_purge_owners
+  failed_when: false
+
+- name: The module's folders
+  ansible.builtin.set_fact:
+    hp_purge_mine: >-
+      {%- set ns = namespace(l=[]) -%}
+      {%- for r in hp_purge_owners.results if r.content is defined -%}
+      {%- set o = r.content | b64decode | from_json -%}
+      {%- if o is mapping and o.module | default('') == honeypot_module -%}
+      {%- set ns.l = ns.l + [{'path': r.item.path, 'state': o.state | default('')}] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Stop if one is still live
+  ansible.builtin.fail:
+    msg: >-
+      {{ honeypot_module }} still has live logs
+      ({{ hp_purge_mine | rejectattr('state', 'equalto', 'kept') | map(attribute='path') | map('basename') | join(', ') }}):
+      delete its honeypot first.
+  when: hp_purge_mine | rejectattr('state', 'equalto', 'kept') | list | length > 0
+
+- name: Delete them
+  ansible.builtin.include_tasks: _logs_remove.yml
+  loop: "{{ hp_purge_mine | map(attribute='path') | list }}"
+  loop_control:
+    loop_var: hp_logs_path
+
+- name: Write the result
+  ansible.builtin.copy:
+    dest: "{{ honeypot_out }}/result.json"
+    mode: "0600"
+    content: >-
+      {{ {'module': honeypot_module,
+      'deleted': hp_purge_mine | map(attribute='path') | map('basename') | list} | to_json }}

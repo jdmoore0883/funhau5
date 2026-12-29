@@ -1,0 +1,117 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Call one entry point of the firewall module (or of another module, given in
+# mc_module, e.g. a honeypot module) through funhau5-module-run (a separate
+# ansible-playbook run as the module's own user, in a fresh handover folder).
+# In:  mc_module (optional: the firewall module if not given), mc_entry,
+#      mc_input (the core's input, a dict), mc_files (optional: [{src,
+#      name}] copied next to input.yml), mc_collect (optional: keep
+#      what the entry point left in out/, in fw_out_dir), mc_allow_requests
+#      (optional: the caller carries out the module's requests itself),
+#      mc_timeout (optional: seconds the entry point may take).
+# Out: fw_results (the results file), fw_out_dir.
+
+- name: "Prepare the input for {{ mc_entry }}"
+  ansible.builtin.set_fact:
+    fw_in_dir: "{{ fw_tmp }}/{{ mc_entry }}-in"
+    fw_out_dir: "{{ fw_tmp }}/{{ mc_entry }}-out"
+
+- name: Start with empty input and output folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: ["{{ fw_in_dir }}", "{{ fw_out_dir }}"]
+
+- name: Add the input and output folders (root only)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: ["{{ fw_in_dir }}", "{{ fw_out_dir }}"]
+
+- name: Write the input
+  ansible.builtin.copy:
+    dest: "{{ fw_in_dir }}/input.yml"
+    content: "{{ {'funhau5_input': mc_input} | to_nice_yaml(indent=2) }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Add the input files
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ fw_in_dir }}/{{ item.name }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ mc_files | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: "Run the module's {{ mc_entry }}"
+  block:
+    - name: "Run {{ mc_module | default(firewall_module) }} {{ mc_entry }}"
+      ansible.builtin.command:
+        argv: "{{ [firewall_runner, mc_module | default(firewall_module), mc_entry, fw_in_dir]
+          + ([fw_out_dir] if mc_collect | default(false) else []) }}"
+      environment:
+        FUNHAU5_LOG: "{{ funhau5_log | default('') }}"
+      # Seconds the entry point may take (mc_timeout; 0: no limit).
+      timeout: "{{ mc_timeout | default(0) | int }}"
+      register: fw_mc
+      changed_when: true
+      failed_when: false
+
+  always:
+    - name: Delete the input (it may hold a private key)
+      ansible.builtin.file:
+        path: "{{ fw_in_dir }}"
+        state: absent
+
+- name: "Stop if {{ mc_entry }} failed"
+  ansible.builtin.fail:
+    msg: "The module {{ mc_module | default(firewall_module) }}'s {{ mc_entry }} failed: {{ fw_mc.stderr | default('') }}"
+  when: fw_mc.rc != 0
+
+- name: Read the results file
+  ansible.builtin.set_fact:
+    fw_results: "{{ fw_mc.stdout | from_yaml | default({}, true) }}"
+
+- name: Check the results file's form
+  ansible.builtin.assert:
+    that:
+      - fw_results is mapping
+      - fw_results.requests | default([]) is sequence and fw_results.requests | default([]) is not string
+    fail_msg: The module {{ mc_module | default(firewall_module) }}'s {{ mc_entry }} left a results file the core can't read.
+    quiet: true
+
+# Each request is a word, or a mapping with one key, the word (guest_exec).
+- name: Name the module's requests
+  ansible.builtin.set_fact:
+    fw_request_names: >-
+      {%- set ns = namespace(w=[]) -%}
+      {%- for r in fw_results.requests | default([]) -%}
+      {%- set ns.w = ns.w + [r if r is string else ((r | list | first) if r is mapping and r | length == 1 else '(not a word)')] -%}
+      {%- endfor -%}
+      {{ ns.w }}
+
+- name: Check the module's requests
+  ansible.builtin.assert:
+    that: fw_request_names | difference(firewall_request_words) | length == 0
+    fail_msg: >-
+      The module {{ mc_module | default(firewall_module) }}'s {{ mc_entry }} asked for something the core doesn't know:
+      {{ fw_request_names | difference(firewall_request_words) | join(', ') }}.
+    quiet: true
+
+- name: Stop if the module asked for something this call can't carry out
+  ansible.builtin.fail:
+    msg: >-
+      The module {{ mc_module | default(firewall_module) }}'s {{ mc_entry }} asked for {{ fw_request_names | join(', ') }},
+      which isn't expected here.
+  when: fw_request_names | length > 0 and not (mc_allow_requests | default(false) | bool)

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# Writes dnsdist's query log (dnstap) to {{ resolver_guest_dnstap_dir }}/, a new
+# file every {{ resolver_guest_dnstap_split }} seconds, named in UTC. Old files are deleted
+# by systemd-tmpfiles (/etc/tmpfiles.d/dnstap.conf).
+[Unit]
+Description=dnstap writer for dnsdist
+Before=dnsdist.service
+
+[Service]
+User={{ resolver_guest_dnstap_user }}
+Group=_dnsdist
+UMask=0007
+RuntimeDirectory=dnstap
+RuntimeDirectoryMode=0750
+LogsDirectory=dnstap
+LogsDirectoryMode=0750
+ExecStart=/usr/bin/fstrm_capture -t protobuf:dnstap.Dnstap -u {{ resolver_guest_dnstap_socket }} -w {{ resolver_guest_dnstap_dir }}/dnstap-%%Y%%m%%d-%%H%%M%%S.fstrm -s {{ resolver_guest_dnstap_split }} --gmtime
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

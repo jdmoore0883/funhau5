@@ -1,0 +1,41 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A honeypot's upload limits (limits.py). limits: the table to show;
+    limit_errors: why the last one wasn't saved. #}
+<section class="section" id="limits">
+  <h2 class="subheading">Upload limits</h2>
+  <div class="panel">
+    {%- if not limits_applied %}
+    <p class="alert">Not active yet: these are saved, but the firewall doesn't apply them. Only the interface cap works for now.</p>
+    {%- endif %}
+    <p class="sub">What this honeypot may send out to the internet, so it doesn't fill your upload. What comes in isn't limited. Empty for no limit.</p>
+    {%- if limits_saved %}
+    <p class="sub" role="status">Saved.</p>
+    {%- endif %}
+    {%- for e in limit_errors %}
+    <p class="alert" role="alert">{{ e }}</p>
+    {%- endfor %}
+    <form method="post" action="{{ url_for('main.honeypot_limits', module=row.module) }}#limits" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div class="table-wrap">
+        <table class="table table-compact">
+          <caption class="visually-hidden">Replies to visitors, by TCP port</caption>
+          <thead><tr><th scope="col">TCP port</th><th scope="col">Each external IP (kbit/s)</th><th scope="col">Everyone together (kbit/s)</th></tr></thead>
+          <tbody>
+            {%- for r in limits.ports + [{'port': '', 'ip': '', 'all': ''}] * 3 %}
+            <tr>
+              <td><input class="input-small" name="port" value="{{ r.port }}" aria-label="TCP port" inputmode="numeric" pattern="[0-9]{0,5}" autocomplete="off"></td>
+              <td><input class="input-small" name="ip" value="{{ r.ip }}" aria-label="Each external IP, kbit/s" placeholder="no limit" inputmode="numeric" pattern="[0-9]{0,8}" autocomplete="off"></td>
+              <td><input class="input-small" name="all" value="{{ r.all }}" aria-label="Everyone together, kbit/s" placeholder="no limit" inputmode="numeric" pattern="[0-9]{0,8}" autocomplete="off"></td>
+            </tr>
+            {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="sub">Replies to visitors. Empty a row to remove it; save to get more rows.</p>
+      <label for="limit-outbound">Connections it starts itself, all together (kbit/s)</label>
+      <input id="limit-outbound" class="input-small" name="outbound" value="{{ limits.outbound }}" placeholder="no limit" inputmode="numeric" pattern="[0-9]{0,8}" autocomplete="off">
+      <div><button class="button" type="submit">Save</button></div>
+    </form>
+  </div>
+</section>

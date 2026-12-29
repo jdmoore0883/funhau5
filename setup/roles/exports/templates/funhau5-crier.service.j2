@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Fluent Bit for Bigtop exports (T-066), as {{ exports_user }}: reads the
+# events files (each folder's export/), sends them to the log servers. Its
+# config is the root runner's; it starts once a log server is on.
+[Unit]
+Description=Funhau5 log exports (Fluent Bit)
+After={{ logs_mount_unit }} network-online.target
+Wants=network-online.target
+Requires={{ logs_mount_unit }}
+ConditionPathExists={{ exports_conf_dir }}/fluent-bit.yaml
+
+[Service]
+User={{ exports_user }}
+Group={{ exports_user }}
+ExecStart={{ exports_bin }} -c {{ exports_conf_dir }}/fluent-bit.yaml
+Restart=always
+RestartSec=10
+UMask=0077
+ReadWritePaths={{ exports_dir }}
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+MemoryMax={{ exports_memory_max }}
+TasksMax=32
+CPUQuota=50%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

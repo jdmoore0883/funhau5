@@ -1,0 +1,30 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Deletes a honeypot's log folder and lifts its quota (its streams are
+# stopped first, by _streams.yml). In: hp_logs_path.
+
+- name: Read the folder's owner file
+  ansible.builtin.slurp:
+    src: "{{ hp_logs_path }}/owner.json"
+  register: hp_logs_owner_raw
+  failed_when: false
+
+- name: Lift its quota
+  ansible.builtin.command:
+    argv:
+      - xfs_quota
+      - -x
+      - -c
+      - "limit -p bhard=0 ihard=0 {{ (hp_logs_owner_raw.content | b64decode | from_json).project | int }}"
+      - "{{ honeypot_logs_dir }}"
+  changed_when: true
+  failed_when: false
+  when: hp_logs_owner_raw.content is defined
+
+- name: "Delete the log folder {{ hp_logs_path | basename }}"
+  ansible.builtin.file:
+    path: "{{ hp_logs_path }}"
+    state: absent
+  when: hp_logs_path is match('^' ~ (honeypot_logs_dir | regex_escape) ~ '/(hp[0-9]{2}|dns)-[0-9]+$')

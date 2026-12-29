@@ -1,0 +1,314 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point build: sets the two iperf servers up inside a fresh guest,
+# over SSH as root with the one-time build key (the runner's play on host
+# "guest"). The guest is in its build window: out through WAN 2, DNS through
+# the firewall's redirect. In order:
+#   1. Python (for Ansible), a neutral hostname that Proxmox leaves alone;
+#   2. Debian's iperf and iperf3 (iperf3's own service masked), jq, the
+#      rest; postfix removed; one unprivileged user for both servers;
+#   3. per server: a run script (server piped through its jq filter into its
+#      log) and a systemd service (that user, no privileges, a memory limit,
+#      restarted whenever it stops); the logs and their rotation; an
+#      nftables ruleset letting in the two ports, and the SSH port for the
+#      main server only; all enabled, not started (they start with the
+#      guest's next start, after the build);
+#   4. the log stream (module-contract.md): the core's account (a shell,
+#      allowed to read the logs), its key with the core's forced command
+#      (installed as given), and the SSH server's settings (keys only, that
+#      one account, no forwarding);
+#   5. a last step, a few seconds after this entry point ends, removes
+#      Python (if the build added it), the build key and the package lists,
+#      and restarts the SSH server with its new settings (it stays, for the
+#      log stream).
+# Results: out/results.yml (detail, version: the two packages' versions; no
+# requests).
+
+- name: Check the input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Install Python, if it isn't there (for Ansible)
+  ansible.builtin.raw: >-
+    if test -x /usr/bin/python3; then echo 'python: there'; else
+    apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-minimal && echo 'python: added'; fi
+  register: ipf_python
+  changed_when: "'python: added' in ipf_python.stdout"
+
+- name: The hostname
+  ansible.builtin.copy:
+    dest: /etc/hostname
+    content: "{{ funhau5_input.guest.hostname }}\n"
+    mode: "0644"
+
+- name: The hosts file
+  ansible.builtin.copy:
+    dest: /etc/hosts
+    mode: "0644"
+    content: |
+      127.0.0.1	localhost
+      127.0.1.1	{{ funhau5_input.guest.hostname }}
+
+# Proxmox writes its own name into these at every start unless told not to.
+- name: Keep Proxmox from rewriting them
+  ansible.builtin.copy:
+    dest: "/etc/.pve-ignore.{{ item }}"
+    content: ""
+    mode: "0644"
+  loop: [hostname, hosts]
+
+- name: Use the hostname now
+  ansible.builtin.command:
+    argv: [hostname, "{{ funhau5_input.guest.hostname }}"]
+  changed_when: true
+
+- name: Packages
+  ansible.builtin.apt:
+    name: "{{ ipf_packages }}"
+    state: present
+    update_cache: true
+    install_recommends: false
+
+- name: Remove what isn't needed
+  ansible.builtin.apt:
+    name: "{{ ipf_remove_packages }}"
+    state: absent
+    purge: true
+    autoremove: true
+
+# Debian's iperf3 package brings its own service; ours replaces it.
+- name: Keep Debian's own iperf3 service off for good
+  ansible.builtin.systemd_service:
+    name: iperf3.service
+    enabled: false
+    masked: true
+    state: stopped
+
+- name: Their own group
+  ansible.builtin.group:
+    name: "{{ ipf_user }}"
+    system: true
+
+- name: Their own user (no login, no home)
+  ansible.builtin.user:
+    name: "{{ ipf_user }}"
+    group: "{{ ipf_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+
+- name: Folder for the run scripts and filters
+  ansible.builtin.file:
+    path: "{{ ipf_lib_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The filters
+  ansible.builtin.copy:
+    src: "{{ item.filter }}"
+    dest: "{{ ipf_lib_dir }}/{{ item.filter }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ ipf_servers }}"
+  loop_control:
+    label: "{{ item.filter }}"
+
+- name: Check the filters (jq compiles them)
+  ansible.builtin.command:
+    argv: [jq, --raw-input, --argjson, port, "0", --from-file, "{{ ipf_lib_dir }}/{{ item.filter }}", /dev/null]
+  loop: "{{ ipf_servers }}"
+  loop_control:
+    label: "{{ item.filter }}"
+  changed_when: false
+
+- name: The run scripts
+  ansible.builtin.template:
+    src: "{{ item.script }}.j2"
+    dest: "{{ ipf_lib_dir }}/{{ item.script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ ipf_servers }}"
+  loop_control:
+    label: "{{ item.script }}"
+
+- name: Check the run scripts
+  ansible.builtin.command:
+    argv: [sh, -n, "{{ ipf_lib_dir }}/{{ item.script }}"]
+  loop: "{{ ipf_servers }}"
+  loop_control:
+    label: "{{ item.script }}"
+  changed_when: false
+
+- name: Log folder
+  ansible.builtin.file:
+    path: "{{ ipf_log_dir }}"
+    state: directory
+    owner: "{{ ipf_user }}"
+    group: "{{ ipf_user }}"
+    mode: "0750"
+
+# The log stream needs the files there from the start, even before a test.
+- name: The log files
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    content: ""
+    force: false
+    owner: "{{ ipf_user }}"
+    group: "{{ ipf_user }}"
+    mode: "0640"
+  loop: "{{ ipf_logs }}"
+
+- name: Log rotation
+  ansible.builtin.template:
+    src: logrotate.j2
+    dest: /etc/logrotate.d/iperf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The services
+  ansible.builtin.template:
+    src: service.j2
+    dest: "/etc/systemd/system/{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ ipf_servers }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: The nftables ruleset (the two ports, SSH for the main server)
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check the ruleset
+  ansible.builtin.command:
+    argv: [nft, -c, -f, /etc/nftables.conf]
+  changed_when: false
+
+- name: Enable the ruleset and the services (they start with the guest)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: true
+  loop: "{{ ['nftables'] + ipf_servers | map(attribute='name') | list }}"
+
+# The log stream: the account the main server logs in as. It needs a shell
+# (the SSH server runs the forced command through it) and may read the logs
+# (the servers' group); it can't change its own key.
+- name: The log stream's account
+  ansible.builtin.user:
+    name: "{{ funhau5_input.stream.user }}"
+    system: true
+    shell: /bin/sh
+    home: "{{ ipf_stream_home }}"
+    create_home: false
+    groups: ["{{ ipf_user }}"]
+    append: true
+
+- name: Its home and SSH folder (root-owned)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ ipf_stream_home }}", "{{ ipf_stream_home }}/.ssh"]
+
+- name: Its one key, with the forced command
+  ansible.builtin.copy:
+    dest: "{{ ipf_stream_home }}/.ssh/authorized_keys"
+    content: "{{ funhau5_input.stream.authorized_key }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The forced command's folder
+  ansible.builtin.file:
+    path: "{{ funhau5_input.stream.command_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The forced command (the core's, as given)
+  ansible.builtin.copy:
+    src: "{{ funhau5_handover }}/in/{{ funhau5_input.stream.command_file }}"
+    dest: "{{ funhau5_input.stream.command_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The SSH server's settings (used once it restarts)
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/local.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check the SSH server's settings
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -t]
+  changed_when: false
+
+- name: Keep the SSH server through the clean-up (marked as wanted)
+  ansible.builtin.command:
+    argv: [apt-mark, manual, openssh-server]
+  register: ipf_mark
+  changed_when: "'set to manually installed' in ipf_mark.stdout"
+
+- name: What was installed (the two packages' versions)
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Package} ${Version}\\n", iperf, iperf3]
+  register: ipf_installed
+  changed_when: false
+
+# The build key and Python go a few seconds after this entry point ends
+# (this connection needs them until then); the SSH server then restarts
+# with the settings above, as a plain service on its own port. The core
+# waits until the build key is refused before it closes the build window.
+- name: Remove the build key and Python, restart SSH, shortly after the build
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - --on-active=10
+      - --unit=apt-tidy
+      - /bin/sh
+      - -c
+      - >-
+        rm -rf /root/.ssh /root/.ansible /root/.bash_history;
+        export DEBIAN_FRONTEND=noninteractive;
+        {{ 'apt-get purge -y -q python3-minimal;' if 'python: added' in ipf_python.stdout else '' }}
+        apt-get autoremove -y -q --purge;
+        apt-get clean;
+        rm -rf /var/lib/apt/lists/*;
+        systemctl disable --now ssh.socket 2>/dev/null;
+        systemctl enable ssh.service;
+        systemctl restart ssh.service
+  changed_when: true
+
+- name: Write the results file
+  vars:
+    ipf_version_text: "{{ ipf_installed.stdout_lines | join(', ') }}"
+    # The core takes a version of up to 64 of A-Z a-z 0-9 . : / _ - only.
+    ipf_version: "{{ (ipf_installed.stdout_lines | map('replace', ' ', '_') | join('/'))
+      | regex_replace('[^A-Za-z0-9.:/_-]', '_') | truncate(64, true, '', 0) }}"
+  ansible.builtin.copy:
+    dest: "{{ funhau5_handover }}/out/results.yml"
+    mode: "0600"
+    content: "{{ {'requests': [], 'version': ipf_version,
+      'detail': 'built from Debian packages (' ~ ipf_version_text ~ '), build key removed shortly'}
+      | to_nice_yaml }}"
+  delegate_to: localhost

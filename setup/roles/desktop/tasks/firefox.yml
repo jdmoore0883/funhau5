@@ -1,0 +1,91 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Firefox's settings for every user, through its policy file: a read-only
+# "Funhau5" bookmarks folder on the toolbar (the Midway, Proxmox, the
+# firewall, the project), the Midway as the home page, no first-run, "what's
+# new" or default-browser pages, and trust in the main server's, the
+# firewall's and Proxmox's certificates (a trial, T-037). Rewritten on every
+# run, so it never goes stale. Pages of sections that haven't run yet simply
+# don't answer until they have.
+
+- name: Look for Stage 1's Proxmox token (for Proxmox's address)
+  ansible.builtin.stat:
+    path: "{{ desktop_pve_file }}"
+  register: desktop_pve_file_stat
+
+- name: Read Proxmox's address
+  ansible.builtin.slurp:
+    src: "{{ desktop_pve_file }}"
+  register: desktop_pve_raw
+  no_log: true
+  when: desktop_pve_file_stat.stat.exists
+
+# Only the address and port are kept; the token itself never leaves this task.
+- name: Keep Proxmox's address
+  ansible.builtin.set_fact:
+    desktop_pve_url: >-
+      {%- set lines = (desktop_pve_raw.content | b64decode).splitlines() -%}
+      {%- set host = lines | select('match', '^PVE_HOST=') | map('regex_replace', '^PVE_HOST=', '') | first | default('') -%}
+      {%- set port = lines | select('match', '^PVE_PORT=') | map('regex_replace', '^PVE_PORT=', '') | first | default('8006') -%}
+      {{ ('https://' ~ host ~ ':' ~ port ~ '/') if host | length > 0 else '' }}
+  no_log: true
+  when: desktop_pve_file_stat.stat.exists
+
+- name: Build Firefox's policies
+  ansible.builtin.set_fact:
+    desktop_firefox_policies:
+      policies:
+        DisplayBookmarksToolbar: always
+        ManagedBookmarks: >-
+          {{ [{'toplevel_name': desktop_firefox_folder}]
+          + [{'name': 'Midway', 'url': desktop_firefox_midway_url}]
+          + ([{'name': 'Proxmox', 'url': desktop_pve_url}] if desktop_pve_url | default('') | length > 0 else [])
+          + [{'name': 'Firewall', 'url': desktop_firefox_firewall_url}]
+          + [{'name': 'Gatekeeper', 'url': desktop_firefox_gatekeeper_url}]
+          + [{'name': 'Project', 'children': desktop_firefox_project_links}] }}
+        Homepage:
+          URL: "{{ desktop_firefox_midway_url }}"
+          StartPage: homepage
+        OverrideFirstRunPage: ""
+        OverridePostUpdatePage: ""
+        DontCheckDefaultBrowser: true
+        Certificates:
+          Install: "{{ desktop_firefox_certs | map('regex_replace', '^', desktop_firefox_cert_dir ~ '/') | list }}"
+
+- name: Add the folder of certificates Firefox trusts
+  ansible.builtin.file:
+    path: "{{ desktop_firefox_cert_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Share the main server's certificate with Firefox
+  ansible.builtin.copy:
+    src: "{{ base_cert_file }}"
+    dest: "{{ desktop_firefox_cert_dir }}/main.crt"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode
+
+- name: Add Firefox's policy folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ desktop_firefox_policy_dirs }}"
+
+- name: Write Firefox's policies (bookmarks, home page)
+  ansible.builtin.copy:
+    content: "{{ desktop_firefox_policies | to_nice_json(indent=2) }}\n"
+    dest: "{{ item }}/policies.json"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ desktop_firefox_policy_dirs }}"

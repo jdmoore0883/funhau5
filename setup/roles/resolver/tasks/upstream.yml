@@ -1,0 +1,78 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Change where the resolver gets its answers: looking names up itself
+# (recursion), or forwarding to the DNS servers given. Started by
+# resolver.yml (the Midway's root runner, action resolver_upstream) with
+# resolver_servers. Each server is asked from the resolver first (so through
+# WAN 2, as it will be); if lookups then don't work, the old setting is put
+# back (templates/upstream.sh.j2). Restarting Unbound empties its cache.
+# The choice is kept in resolver_upstream_file, for Stage 2's next run and
+# for the Midway to show; written only once it works.
+# Out: <resolver_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - resolver_servers is sequence and resolver_servers is not string
+      - resolver_servers | length <= 4
+      - resolver_servers | reject('match', '^[0-9]{1,3}([.][0-9]{1,3}){3}$') | list | length == 0
+    fail_msg: resolver_servers must be a list of up to 4 IPv4 addresses.
+    quiet: true
+
+- name: Look for the resolver's record
+  ansible.builtin.stat:
+    path: "{{ resolver_core_file }}"
+  register: rs_core_stat
+
+- name: Stop if the resolver isn't set up
+  ansible.builtin.fail:
+    msg: "The DNS resolver isn't set up yet ({{ resolver_core_file }} is missing). Finish setup first (the Midway's Setup page)."
+  when: not rs_core_stat.stat.exists
+
+- name: Change it on the resolver
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -i
+      - "{{ resolver_key_file }}"
+      - -o
+      - UserKnownHostsFile={{ resolver_known_hosts }}
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - IdentitiesOnly=yes
+      - -o
+      - BatchMode=yes
+      - -o
+      - ConnectTimeout=10
+      - "{{ resolver_user }}@{{ resolver_address }}"
+      - sudo -n sh -s
+    stdin: "{{ lookup('ansible.builtin.template', 'upstream.sh.j2') }}"
+  register: rs_up
+  changed_when: true
+  failed_when: false
+
+- name: Stop if it didn't work
+  ansible.builtin.fail:
+    msg: >-
+      The resolver's upstream wasn't changed:
+      {{ (rs_up.stdout | default('') | trim or rs_up.stderr | default('') | trim or 'no answer from the resolver') | truncate(400) }}
+  when: >-
+    rs_up.rc | default(1) != 0
+    or 'upstream: ok' not in (rs_up.stdout_lines | default([]))
+
+- name: Keep the choice
+  ansible.builtin.copy:
+    dest: "{{ resolver_upstream_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ {'servers': resolver_servers} | to_nice_json }}"
+
+- name: Write the result
+  ansible.builtin.copy:
+    dest: "{{ resolver_out }}/result.json"
+    mode: "0600"
+    content: "{{ {'servers': resolver_servers} | to_json }}"

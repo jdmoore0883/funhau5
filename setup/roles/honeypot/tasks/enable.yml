@@ -1,0 +1,190 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Enable one honeypot, as root with Stage 1's Proxmox token. Started by
+# honeypot.yml (the Midway's root runner, action honeypot_enable) with
+# honeypot_segment (HP01 ... HP99): starts the guest, runs its module's
+# health check from here, tags it "exposed" and brings WAN 2's forwards in
+# step (the firewall module's expose). Running it again on an enabled
+# honeypot changes nothing; the Midway does that after the main server
+# starts, as honeypots don't start with the host.
+# If a step fails, what this run did is undone: the forwards taken back
+# (unexpose), the tag removed, the guest stopped if this run started it.
+# Out: <honeypot_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that: honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+    fail_msg: honeypot_segment must be HP01 ... HP99.
+    quiet: true
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_fw_tmp_dir
+
+- name: Enable the honeypot
+  block:
+    - name: Nothing done yet
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+        hp_started: false
+        hp_tagged: false
+        hp_streaming: false
+        hp_vmid: ""
+
+    - name: The firewall
+      ansible.builtin.include_tasks: _firewall.yml
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypot on this segment
+      ansible.builtin.include_tasks: _guest.yml
+
+    - name: Stop if there is none
+      ansible.builtin.fail:
+        msg: "There is no honeypot on {{ honeypot_segment }}."
+      when: hp_on_segment | length == 0
+
+    - name: "Start the guest {{ hp_vmid }}"
+      ansible.builtin.include_tasks: _power.yml
+      vars:
+        hp_power: start
+      when: hp_status != 'running'
+
+    - name: Remember that this run started it
+      ansible.builtin.set_fact:
+        hp_started: "{{ hp_status != 'running' }}"
+
+    - name: The module's health check
+      ansible.builtin.include_tasks: _health.yml
+
+    # Before it is exposed: no attack goes unlogged.
+    - name: Its log folder
+      ansible.builtin.include_tasks: _logs_find.yml
+      vars:
+        hp_logs_segment: "{{ honeypot_segment | lower }}"
+
+    - name: Remember that this run starts its streams
+      ansible.builtin.set_fact:
+        hp_streaming: true
+
+    - name: Start its log streams
+      ansible.builtin.include_tasks: _streams.yml
+      vars:
+        hp_streams: start
+        hp_logs_segment: "{{ honeypot_segment | lower }}"
+
+    - name: "Tag the guest {{ hp_vmid }} as exposed"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_form:
+          tags: "{{ (hp_tags + [honeypot_exposed_tag]) | unique | join(';') }}"
+      when: not hp_exposed | bool
+
+    - name: Remember that this run tagged it
+      ansible.builtin.set_fact:
+        hp_tagged: "{{ not hp_exposed | bool }}"
+
+    - name: Its forwards on WAN 2
+      ansible.builtin.include_tasks: _wan2.yml
+      vars:
+        hp_wan2_entry: expose
+
+    - name: "Exposed"
+      ansible.builtin.debug:
+        msg: >-
+          {{ hp_name }} exposed on WAN 2: {{ hp_own_forwards | map(attribute='name') | join(', ') or 'no forwards' }}
+          ({{ fw_results.detail | default('done') }}).
+      changed_when: fw_results.changed | default(false) | bool
+
+    - name: Write the result
+      ansible.builtin.copy:
+        dest: "{{ honeypot_out }}/result.json"
+        mode: "0600"
+        content: >-
+          {{ {'segment': honeypot_segment, 'vmid': hp_vmid | int, 'name': hp_name, 'module': hp_module,
+          'state': 'exposed', 'started': hp_started | bool,
+          'forwards': hp_own_forwards | map(attribute='name') | list,
+          'streams': hp_manifest.logs | length,
+          'health': {'open': hp_health.open | length, 'banners': hp_health.banners | length}} | to_json }}
+
+  rescue:
+    - name: Keep why
+      ansible.builtin.set_fact:
+        hp_error: "{{ ansible_failed_result.msg | default('a step failed') }}"
+        hp_undo: []
+
+    - name: Take its forwards back
+      when: hp_tagged | bool
+      block:
+        - name: "Remove the exposed tag from {{ hp_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: PUT
+            pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+            pve_form:
+              tags: "{{ hp_tags | reject('equalto', honeypot_exposed_tag) | join(';') }}"
+
+        - name: Its forwards on WAN 2
+          ansible.builtin.include_tasks: _wan2.yml
+          vars:
+            hp_wan2_entry: unexpose
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['forwards taken back'] }}"
+      rescue:
+        - name: Couldn't
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['taking its forwards back failed too, disable it from the Midway'] }}"
+
+    - name: Stop its log streams
+      when: hp_streaming | bool
+      block:
+        - name: Stop them
+          ansible.builtin.include_tasks: _streams.yml
+          vars:
+            hp_streams: stop
+            hp_logs_segment: "{{ honeypot_segment | lower }}"
+      rescue:
+        - name: Couldn't
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['stopping its log streams failed too'] }}"
+
+    - name: Stop the guest again
+      when: hp_started | bool
+      block:
+        - name: "Shut the guest {{ hp_vmid }} down"
+          ansible.builtin.include_tasks: _power.yml
+          vars:
+            hp_power: shutdown
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['guest stopped'] }}"
+      rescue:
+        - name: Couldn't
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['stopping the guest failed too, check it in Proxmox'] }}"
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          The honeypot on {{ honeypot_segment }} wasn't enabled: {{ hp_error }}
+          {%- if hp_undo | length > 0 %} Undone: {{ hp_undo | join('; ') }}.{% endif %}
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_fw_tmp_dir.path }}"
+        state: absent

@@ -1,0 +1,18 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point): apply saved changes.
+# In: opn_apply_path (the API call that applies them).
+
+- name: "Apply: {{ opn_apply_path }}"
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "{{ opn_apply_path }}"
+    opn_method: POST
+    opn_body: {}
+
+- name: Stop if OPNsense didn't apply it
+  ansible.builtin.fail:
+    msg: "The firewall didn't apply the change ({{ opn_apply_path }}, answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+  when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) != 'ok'

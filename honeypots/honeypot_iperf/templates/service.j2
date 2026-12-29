@@ -1,0 +1,33 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+    One server and its filter, under one unprivileged user, with a memory
+    limit for both (iperf3 3.18 is open to resource exhaustion) and a
+    restart whenever either stops. -#}
+
+[Unit]
+Description={{ item.description }}
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/sh {{ ipf_lib_dir }}/{{ item.script }}
+User={{ ipf_user }}
+Group={{ ipf_user }}
+Restart=always
+RestartSec=5
+MemoryMax={{ ipf_memory_max }}
+MemorySwapMax=0
+TasksMax={{ ipf_tasks_max }}
+LimitNOFILE={{ ipf_nofile }}
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ ipf_log_dir }}
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

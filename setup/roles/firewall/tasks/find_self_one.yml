@@ -1,0 +1,20 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Is VM fw_vmid_try this one? (Called by find_self.yml for each VM.)
+
+- name: "Read VM {{ fw_vmid_try }}'s config"
+  ansible.builtin.include_tasks: pve.yml
+  vars:
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid_try }}/config"
+
+- name: Keep it if its UUID is this VM's
+  ansible.builtin.set_fact:
+    fw_self_vmid: "{{ fw_vmid_try }}"
+    fw_wan_bridge: "{{ pve_data.net0 | default('') | regex_findall('bridge=([^,]+)') | first | default('') }}"
+    fw_vm_storage: "{{ (pve_data.scsi0 | default('')).split(':') | first }}"
+  when: >-
+    (pve_data.smbios1 | default('') | regex_findall('uuid=([0-9A-Fa-f-]+)') | first | default('') | lower)
+    == fw_uuid

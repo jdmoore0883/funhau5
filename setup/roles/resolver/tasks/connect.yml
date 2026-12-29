@@ -1,0 +1,123 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Reach the resolver over SSH from this VM (through the firewall, LAN 1 to
+# segment DNS) and add it to the inventory for the next play. The first time
+# that is as root (the key Proxmox put there at create); once the next play
+# has made its own user, as that user (with sudo).
+
+- name: Check that this VM routes zone 2 through the firewall
+  ansible.builtin.command:
+    argv: [ip, -4, route, get, "{{ resolver_address }}"]
+  register: rs_route
+  changed_when: false
+  failed_when: false
+
+- name: Stop if it doesn't
+  ansible.builtin.fail:
+    msg: >-
+      This VM doesn't send {{ resolver_address }} through the gatekeeper ({{ firewall_lan1_fw }}):
+      {{ rs_route.stdout | default(rs_route.stderr) | trim }}. Run the firewall section
+      first (sudo funhau5-setup firewall; it adds the route to {{ firewall_zone2_net }}).
+  when: rs_route.rc != 0 or ('via ' ~ firewall_lan1_fw ~ ' ') not in rs_route.stdout
+
+- name: Forget the old host key of a new container
+  ansible.builtin.file:
+    path: "{{ resolver_known_hosts }}"
+    state: absent
+  when: rs_created | bool
+
+- name: Keep the SSH options
+  ansible.builtin.set_fact:
+    rs_ssh_opts: >-
+      -o UserKnownHostsFile={{ resolver_known_hosts }} -o StrictHostKeyChecking=accept-new
+      -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
+
+- name: Read the resolver's manifest (its log files)
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/manifest.yml"
+    name: rs_manifest
+
+# The log stream's own key (it runs only the forced command there), kept
+# with the honeypots' stream keys.
+- name: The log stream's folder (root only)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: ["{{ honeypot_state_dir }}", "{{ honeypot_state_dir }}/{{ resolver_segment }}"]
+
+- name: Make the log stream's key (once)
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "", -f, "{{ honeypot_state_dir }}/{{ resolver_segment }}/stream-key"]
+    creates: "{{ honeypot_state_dir }}/{{ resolver_segment }}/stream-key"
+
+- name: Read its public half
+  ansible.builtin.slurp:
+    src: "{{ honeypot_state_dir }}/{{ resolver_segment }}/stream-key.pub"
+  register: rs_stream_pub
+
+- name: Wait for the resolver's SSH server
+  ansible.builtin.wait_for:
+    host: "{{ resolver_address }}"
+    port: 22
+    timeout: "{{ resolver_ssh_timeout }}"
+    msg: >-
+      The resolver ({{ resolver_address }}) didn't answer on SSH within {{ resolver_ssh_timeout }} seconds.
+      Check that it is running in Proxmox, and segment DNS on the firewall.
+
+- name: See whether its own user is there yet
+  ansible.builtin.command:
+    argv: "{{ ['ssh', '-i', resolver_key_file] + rs_ssh_opts.split() + [resolver_user ~ '@' ~ resolver_address, 'true'] }}"
+  register: rs_ssh_user
+  changed_when: false
+  failed_when: false
+
+- name: Look for the upstream chosen in the Midway
+  ansible.builtin.stat:
+    path: "{{ resolver_upstream_file }}"
+  register: rs_upstream_stat
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ resolver_upstream_file }}"
+  register: rs_upstream_raw
+  when: rs_upstream_stat.stat.exists
+
+- name: Keep the upstream
+  ansible.builtin.set_fact:
+    rs_upstream: >-
+      {{ (rs_upstream_raw.content | b64decode | from_json).servers
+      if rs_upstream_stat.stat.exists else resolver_upstream }}
+
+- name: Add the resolver to the inventory
+  ansible.builtin.add_host:
+    name: resolver
+    groups: [resolver]
+    ansible_host: "{{ resolver_address }}"
+    ansible_user: "{{ resolver_user if rs_ssh_user.rc == 0 else 'root' }}"
+    ansible_become: "{{ rs_ssh_user.rc == 0 }}"
+    ansible_ssh_private_key_file: "{{ resolver_key_file }}"
+    ansible_ssh_common_args: "{{ rs_ssh_opts }}"
+    ansible_python_interpreter: /usr/bin/python3
+    resolver_name: "{{ resolver_name }}"
+    resolver_address: "{{ resolver_address }}"
+    resolver_user: "{{ resolver_user }}"
+    resolver_pubkey: "{{ rs_pubkey }}"
+    resolver_clients: "{{ firewall_zone2_net }}"
+    resolver_admin: "{{ firewall_lan1_main }}"
+    resolver_servers: "{{ rs_upstream }}"
+    resolver_log_days: "{{ resolver_log_days }}"
+    resolver_key_file: "{{ resolver_key_file }}"
+    resolver_ssh_opts: "{{ rs_ssh_opts }}"
+    resolver_logs: "{{ rs_manifest.logs | map(attribute='path') | list }}"
+    resolver_stream_user: "{{ honeypot_stream_user }}"
+    resolver_stream_command: "{{ honeypot_stream_command }}"
+    resolver_stream_pubkey: "{{ rs_stream_pub.content | b64decode | trim }}"
+
+- name: Note that the next play may set it up
+  ansible.builtin.set_fact:
+    rs_connected: true

@@ -1,0 +1,32 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Check what the core passed in (funhau5_input), before anything changes.
+
+- name: Check the core's input
+  ansible.builtin.assert:
+    that:
+      - funhau5_input is mapping
+      - funhau5_input.guest is mapping
+      - funhau5_input.guest.hostname | default('') is match('^[a-z][a-z0-9-]{0,62}$')
+      - funhau5_input.guest.address | default('') is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      - funhau5_input.stream is mapping
+      - funhau5_input.stream.user | default('') is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - funhau5_input.stream.authorized_key | default('') is match('^restrict,[^\n]* ssh-ed25519 [A-Za-z0-9+/=]+$')
+      - funhau5_input.stream.command_file | default('') is match('^[A-Za-z0-9._-]+$')
+      - funhau5_input.stream.command_path | default('') is match('^/[A-Za-z0-9._/-]+$')
+      - funhau5_input.stream.logs | default([]) == ps_logs
+      - funhau5_input.stream.from | default('') is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      - funhau5_input.stream.port | default(0) | int >= 1
+      - funhau5_input.stream.port | default(0) | int <= 65535
+      - funhau5_input.stream.port | int != ps_port
+    fail_msg: The core's input for this module is incomplete or malformed.
+    quiet: true
+
+# This module only sets up OpenSSH (its manifest asks for it).
+- name: Check the SSH server asked for
+  ansible.builtin.assert:
+    that: funhau5_input.stream.server | default('') == 'openssh'
+    fail_msg: This module sets up OpenSSH only, as its manifest says.
+    quiet: true

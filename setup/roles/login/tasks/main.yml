@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# One ringmaster password everywhere (T-034), the main server's side: new
+# passwords hashed with SHA-512, which every firewall reads (Debian's own
+# default, yescrypt, they don't: D-1); a watcher on /etc/shadow and a retry
+# timer that pass the operator's hash on to the firewalls through the root
+# runner (funhau5-login-sync); then the hash passed on to every firewall now
+# (sync.yml), so a run also clears anything that waits.
+
+- name: Hash new passwords with SHA-512 (PAM)
+  ansible.builtin.replace:
+    path: /etc/pam.d/common-password
+    regexp: '^(password\s.*\bpam_unix\.so\b.*)\byescrypt\b'
+    replace: '\1sha512'
+
+- name: Hash new passwords with SHA-512 (login.defs, for chpasswd and newusers)
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^#?\s*ENCRYPT_METHOD\s'
+    line: ENCRYPT_METHOD SHA512
+
+- name: Install funhau5-login-sync
+  ansible.builtin.copy:
+    src: funhau5-login-sync
+    dest: "{{ login_sync_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Add the watcher and the retry timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - funhau5-login-watch.path
+    - funhau5-login-watch.service
+    - funhau5-login-retry.service
+    - funhau5-login-retry.timer
+  register: lg_units
+
+- name: Start the watcher and the timer
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: "{{ lg_units.changed }}"
+    state: "{{ 'restarted' if lg_units.changed else 'started' }}"
+  loop: [funhau5-login-watch.path, funhau5-login-retry.timer]
+  when: not ansible_check_mode
+
+- name: Pass the password on to every firewall
+  ansible.builtin.include_tasks: sync.yml
+  vars:
+    login_force: true
+
+- name: Where each firewall stands
+  ansible.builtin.debug:
+    msg: >-
+      {{ lg_item.key }}: {{ ('waits, the retry timer tries again: ' ~ lg_item.value.error) if lg_item.value.pending
+      else lg_item.value.detail }}
+  loop: "{{ lg_new | dict2items }}"
+  loop_control:
+    loop_var: lg_item
+    label: "{{ lg_item.key }}"
+  when: not ansible_check_mode

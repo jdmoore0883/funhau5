@@ -1,0 +1,123 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, for expose and unexpose): make the forwards on
+# some WANs match the core's, in order, the catch-all last.
+# In:  opn_fwd_wans (the WAN segments to bring in step), funhau5_input with
+#      segments and forwards (every forward the core wants, on every WAN).
+# Out: opn_pol_changed, opn_pol_detail.
+#
+# Per WAN, two groups named "Funhau5 FWD_<WAN>": the port forwards
+# (destination NAT, to the WAN's own address) and the filter rules that let
+# the forwarded traffic in (to the target, after translation). A forward with
+# catch_all (TCP, every port) goes to the same port on the target, after
+# every other forward on that WAN. Forwards written into the first
+# config.xml by earlier versions ("Funhau5: <name>") are removed.
+
+- name: OPNsense's interfaces
+  ansible.builtin.include_tasks: _interfaces.yml
+
+- name: Keep each uplink's OPNsense name (wan, optN)
+  ansible.builtin.set_fact:
+    opn_fwd_idents: >-
+      {{ dict(funhau5_input.segments | selectattr('role', 'in', ['uplink', 'honeypot_uplink'])
+      | map(attribute='name')
+      | zip(funhau5_input.segments | selectattr('role', 'in', ['uplink', 'honeypot_uplink'])
+      | map(attribute='nic') | map('int') | map('string') | map('regex_replace', '^', 'vtnet')
+      | map('extract', opn_ifs) | map(attribute='identifier', default=''))) }}
+
+- name: Check the forwards
+  ansible.builtin.set_fact:
+    opn_fwd_errors: "{{ opn_fwd_check }}"
+  vars:
+    opn_fwd_check: >-
+      {%- set ns = namespace(err=[]) -%}
+      {%- for f in funhau5_input.forwards | default([]) -%}
+      {%- set n = f.name | default('') | string -%}
+      {%- if n is not match('^[A-Za-z0-9 ._()-]{1,48}$') -%}{%- set ns.err = ns.err + ['a forward has a bad name: ' ~ n[:48]] -%}{%- endif -%}
+      {%- if f.from | default('') not in opn_fwd_idents -%}{%- set ns.err = ns.err + [n ~ ': from must be an uplink'] -%}
+      {%- elif opn_fwd_idents[f.from] == '' -%}{%- set ns.err = ns.err + [n ~ ': ' ~ f.from ~ ' has no interface on the firewall'] -%}{%- endif -%}
+      {%- if f.protocol | default('') not in ['tcp', 'udp'] -%}{%- set ns.err = ns.err + [n ~ ': protocol must be tcp or udp'] -%}{%- endif -%}
+      {%- if f.to | default('') | string is not match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$') -%}
+      {%- set ns.err = ns.err + [n ~ ': to must be an IPv4 address'] -%}{%- endif -%}
+      {%- if f.source_nat | default(false) -%}{%- set ns.err = ns.err + [n ~ ': this module does no source_nat'] -%}{%- endif -%}
+      {%- if f.catch_all | default(false) | bool -%}
+      {%- if f.protocol | default('') != 'tcp' or f.port | default('') | string != 'all' or f.to_port is defined -%}
+      {%- set ns.err = ns.err + [n ~ ': a catch-all is tcp, port all, no to_port'] -%}{%- endif -%}
+      {%- else -%}
+      {%- for p in [f.port | default('')] + ([f.to_port] if f.to_port is defined else []) -%}
+      {%- if p | string is not match('^[0-9]{1,5}(-[0-9]{1,5})?$') or (p | string).split('-') | map('int') | select('gt', 65535) | list | length > 0
+        or (p | string).split('-') | map('int') | select('lt', 1) | list | length > 0 -%}
+      {%- set ns.err = ns.err + [n ~ ': port ' ~ p ~ ' must be 1-65535 or a range'] -%}{%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for w in opn_fwd_idents -%}
+      {%- if funhau5_input.forwards | default([]) | selectattr('from', 'equalto', w) | selectattr('catch_all', 'defined')
+        | selectattr('catch_all') | list | length > 1 -%}{%- set ns.err = ns.err + [w ~ ': more than one catch-all'] -%}{%- endif -%}
+      {%- endfor -%}
+      {%- if funhau5_input.forwards | default([]) | map(attribute='name') | unique | list | length
+        != funhau5_input.forwards | default([]) | length -%}{%- set ns.err = ns.err + ['two forwards share a name'] -%}{%- endif -%}
+      {{ ns.err }}
+
+- name: Stop if a forward can't be done
+  ansible.builtin.fail:
+    msg: "The forwards can't be put into OPNsense: {{ opn_fwd_errors | join('; ') }}"
+  when: opn_fwd_errors | length > 0
+
+- name: The port forward API's fields
+  ansible.builtin.include_tasks: _dnat_fields.yml
+  vars:
+    opn_dnat_required: true
+
+- name: Bring each WAN's forwards in step
+  ansible.builtin.include_tasks: _forwards_wan.yml
+  loop: "{{ opn_fwd_wans }}"
+  loop_control:
+    loop_var: opn_fwd_wan
+
+- name: Look for forwards from an earlier first config.xml
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: firewall/d_nat/search_rule
+    opn_method: POST
+    opn_body:
+      current: 1
+      rowCount: -1
+      searchPhrase: "Funhau5: "
+
+- name: Remove them
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "firewall/d_nat/del_rule/{{ opn_fwd_old.uuid }}"
+    opn_method: POST
+    opn_body: {}
+  loop: >-
+    {{ opn_json.rows | default([]) | selectattr(opn_dnat.descr, 'defined')
+    | selectattr(opn_dnat.descr, 'match', '^Funhau5: ') | selectattr('uuid', 'defined') | list }}
+  loop_control:
+    loop_var: opn_fwd_old
+    label: "{{ opn_fwd_old[opn_dnat.descr] }}"
+  register: opn_fwd_old_del
+
+- name: Note it
+  ansible.builtin.set_fact:
+    opn_pol_changed: true
+    opn_pol_detail: "{{ opn_pol_detail + ['earlier forwards removed: ' ~ opn_fwd_old_del.results | length] }}"
+  when: opn_fwd_old_del.results | default([]) | length > 0
+
+- name: Apply the rules and forwards
+  when: opn_pol_changed | bool
+  block:
+    - name: Apply them
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: firewall/filter/apply
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't apply them
+      ansible.builtin.fail:
+        msg: "The firewall didn't apply the rules (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}"
+      when: opn_status | int != 200 or (opn_json.status | default('') | lower | trim) != 'ok'

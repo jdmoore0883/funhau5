@@ -1,0 +1,23 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- A honeypot's internet access: a switch, changed as a job. The button sends
+    the state it asks for, so a page left open can't flip it by mistake. #}
+<section class="section" id="internet">
+  <h2 class="subheading">Internet access</h2>
+  <div class="panel">
+    {%- if row.internet is none %}
+    <p class="muted">Not known: its guest can't be read from Proxmox.</p>
+    {%- else %}
+    <form method="post" action="{{ url_for('main.honeypot_internet', module=row.module) }}" class="switch-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="switch" type="submit" role="switch" name="internet" value="{{ 'off' if row.internet else 'on' }}" aria-checked="{{ 'true' if row.internet else 'false' }}" aria-labelledby="internet-label"{{ '' if row.internet_switch else ' disabled' }}><span class="switch-knob"></span></button>
+      <span id="internet-label">Internet access <strong>{{ 'allowed' if row.internet else 'blocked' }}</strong></span>
+    </form>
+    {%- if row.job %}
+    <p class="sub"><a href="{{ url_for('main.job_detail', job_id=row.job.id) }}">A job is {{ 'running' if row.job.state == 'running' else 'waiting' }}</a>: the switch works again once it is done.</p>
+    {%- endif %}
+    {%- endif %}
+    <p class="sub">Allowed: the honeypot can open connections to the internet through WAN 2 (e.g. an intruder downloading their tools) and gets DNS replies. Blocked: neither; its DNS queries are still looked up and logged. Blocking also ends its open connections, attackers' included.</p>
+    <p class="sub">Private and internal networks (bogons) are always blocked. That can't be changed.</p>
+  </div>
+</section>

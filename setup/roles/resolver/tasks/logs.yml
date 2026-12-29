@@ -1,0 +1,36 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The resolver's log stream on the main server, from its manifest: pins its
+# SSH host key, checks that the stream key runs only the forced command, then
+# its log folder and stream (the honeypot role's service_logs.yml). Needs the
+# log disk (the logs section, earlier in a full run); without it, says so and
+# goes on: the resolver works, only the stream waits.
+# Out: rs_logs_folder ("" if there is no log disk yet).
+
+- name: No log folder yet
+  ansible.builtin.set_fact:
+    rs_logs_folder: ""
+
+- name: Read the resolver's manifest
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/manifest.yml"
+    name: rs_manifest
+
+- name: Its log folder and stream
+  ansible.builtin.include_role:
+    name: honeypot
+    tasks_from: service_logs.yml
+  vars:
+    hp_logs_segment: "{{ resolver_segment }}"
+    hp_vmid: "{{ rs_vmid }}"
+    hp_name: "{{ resolver_name }}"
+    hp_addr: "{{ resolver_address }}"
+    hp_host_key: "{{ hostvars['resolver'].rs_host_key }}"
+    hp_manifest: "{{ rs_manifest }}"
+    honeypot_module: "{{ rs_manifest.name }}"
+
+- name: Keep the folder's name
+  ansible.builtin.set_fact:
+    rs_logs_folder: "{{ hp_logs_path | basename }}"

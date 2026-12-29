@@ -1,0 +1,50 @@
+# Changelog
+
+Every release of The Funhau5, newest first. Versions follow
+[Semantic Versioning](https://semver.org/); `-dev.N` builds come from the
+`dev` channel and can change anything.
+
+## 0.1.0-dev.1
+
+The first build on the `dev` channel. Expect rough edges.
+
+### Added
+
+- **Rollout**, the installer: one command on an empty Proxmox VE 9.0+ host,
+  one settings screen (or none, unattended). It creates the main server,
+  `b1g70p`, and the Proxmox access Funhau5 needs, and hands the rest to the
+  Midway.
+- **The Midway**, the web dashboard: follows the setup, builds, starts, stops
+  and resets honeypots, shows their logs, and applies updates from the `dev`
+  channel. Its front page shows WAN 1's and WAN 2's addresses and MAC
+  addresses, for your router's reservations. Each WAN's MAC can be changed
+  from the gatekeeper's or the firewall's page; a WAN 1 change you don't
+  confirm within 10 minutes undoes itself.
+- **The network**: a gatekeeper (OpenWrt) for management on WAN 1, and a
+  firewall (OPNsense) in front of the honeypots on WAN 2. Every honeypot sits
+  on its own segment, with its own way out and no way back in.
+- **Managed through one address**: the Midway, the main server's desktop
+  (RDP), the main server's SSH, the Proxmox web UI (8006) and the host's SSH
+  (2222) are all reached on WAN 1's address; plain HTTP is sent to HTTPS.
+- **The back gate**: once the setup is done, close it from the Midway and only
+  WAN 1 and WAN 2 stay on your network. A close you don't confirm undoes
+  itself after 10 minutes; open it again from the Midway or the host's console.
+- **Portspoof**, the catch-all, on every port forwarded to The Funhau5. The
+  setup's last step, the opening act, builds and starts it, so WAN 2 takes
+  traffic as soon as the setup is done; every full setup run brings it back if
+  it was deleted or disabled.
+- **The honeypot catalogue**, with an iperf speed test server (iperf 2 and
+  iperf3).
+- **Log exports** to your SIEM or syslog server, plain or over TLS.
+- **One `ringmaster` login** for the Midway, the main server, its desktop,
+  the firewall's and the gatekeeper's web UIs and the Proxmox web UI, changed
+  from the Midway.
+- **The main server's desktop** over RDP, with a browser for the Proxmox web
+  UI.
+- **Ride at your own risk**: the no-warranty, no-liability notice (the
+  licence's sections 15 to 17) in the README, on Rollout's first screen and in
+  the Midway's footer, with links to the licence and the source.
+
+### Known issues
+
+See [docs/known-issues.md](docs/known-issues.md).

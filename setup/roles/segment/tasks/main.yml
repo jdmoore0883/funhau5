@@ -1,0 +1,77 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Stage 2's part: install the core's playbooks for honeypot segments,
+# honeypots and the DNS resolver under /opt/funhau5/core (root-owned), where
+# the Midway's root runner starts them (actions segment_create, segment_remove, doh_servers,
+# honeypot_create, honeypot_enable, honeypot_disable, honeypot_internet,
+# honeypot_delete, resolver_upstream).
+# They use the firewall section's tasks for Proxmox and the modules, so that
+# role is installed beside them.
+# Nothing is created here: segments and honeypots are made on demand.
+
+- name: Add the core's folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ segment_core_dir }}"
+    - "{{ segment_core_dir }}/roles"
+
+- name: Install the core's playbook, settings and inventory
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ segment_core_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: "{{ playbook_dir }}/segment.yml", dest: segment.yml}
+    - {src: "{{ playbook_dir }}/honeypot.yml", dest: honeypot.yml}
+    - {src: "{{ playbook_dir }}/resolver.yml", dest: resolver.yml}
+    - {src: "{{ playbook_dir }}/login.yml", dest: login.yml}
+    - {src: core-ansible.cfg, dest: ansible.cfg}
+    - {src: "{{ playbook_dir }}/inventory.yml", dest: inventory.yml}
+
+- name: Install the roles it uses
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/roles/{{ item }}/"
+    dest: "{{ segment_core_dir }}/roles/{{ item }}/"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+    directory_mode: "0755"
+  loop: [firewall, segment, honeypot, resolver, login]
+
+- name: List the roles' files in the bundle
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/roles/{{ item }}"
+    recurse: true
+    file_type: any
+  loop: [firewall, segment, honeypot, resolver, login]
+  register: sg_src
+  check_mode: false
+
+- name: List the installed roles' files
+  ansible.builtin.find:
+    paths: "{{ segment_core_dir }}/roles/{{ item }}"
+    recurse: true
+    file_type: any
+  loop: [firewall, segment, honeypot, resolver, login]
+  register: sg_dest
+  check_mode: false
+
+- name: Remove installed files the bundle no longer has
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ sg_dest.results | map(attribute='files') | flatten | map(attribute='path')
+    | map('regex_replace', '^' ~ (segment_core_dir ~ '/roles/') | regex_escape, '')
+    | difference(sg_src.results | map(attribute='files') | flatten | map(attribute='path')
+    | map('regex_replace', '^' ~ (playbook_dir ~ '/roles/') | regex_escape, ''))
+    | map('regex_replace', '^', segment_core_dir ~ '/roles/') | list }}

@@ -1,0 +1,29 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Public copies of the firewall's and the gatekeeper's certificates and the
+# Proxmox host's (the one
+# checked against Stage 1's fingerprint), for Firefox's Certificates policy
+# (the desktop section's firefox.yml). Certificates only, never keys.
+
+- name: Add the folder of certificates Firefox trusts
+  ansible.builtin.file:
+    path: "{{ firewall_browser_cert_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Share the certificates with Firefox
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ firewall_browser_cert_dir }}/{{ item.name }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: "{{ firewall_cert_file }}", name: firewall.crt }
+    - { src: "{{ gatekeeper_cert_file }}", name: gatekeeper.crt }
+    - { src: "{{ fw_pve_ca }}", name: proxmox.crt }

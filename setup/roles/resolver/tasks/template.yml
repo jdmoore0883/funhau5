@@ -1,0 +1,70 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Debian 13's standard container template from Proxmox's own list, on the
+# local storage: the newest one there is used; if there is none, the newest
+# one listed is downloaded (and kept). Out: rs_template (its volume ID).
+
+- name: List the templates on the local storage
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    rs_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ resolver_template_storage }}/content?content=vztmpl"
+
+- name: Find Debian 13's standard template there
+  ansible.builtin.set_fact:
+    rs_template: >-
+      {{ pve_data | map(attribute='volid')
+      | select('match', '^' ~ resolver_template_storage ~ ':vztmpl/' ~ resolver_template_name ~ '_[^/]*_'
+      ~ (rs_arch.stdout | trim) ~ '\.tar\.(zst|xz|gz)$') | sort | last | default('') }}
+
+# Decided once: a block's "when" is checked again for every task in it, and
+# rs_template is set inside, which would skip the rest of the block.
+- name: Is there a template to download?
+  ansible.builtin.set_fact:
+    rs_get_template: "{{ rs_template == '' }}"
+
+- name: Download the template
+  when: rs_get_template | bool
+  block:
+    - name: Ask Proxmox for its list of templates
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: GET
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/aplinfo"
+
+    - name: Pick the newest Debian 13 standard template
+      ansible.builtin.set_fact:
+        rs_template_file: >-
+          {{ pve_data | selectattr('template', 'defined') | map(attribute='template')
+          | select('match', '^' ~ resolver_template_name ~ '_[^/]*_' ~ (rs_arch.stdout | trim) ~ '\.tar\.')
+          | sort | last | default('') }}
+
+    - name: Stop if Proxmox doesn't list one
+      ansible.builtin.fail:
+        msg: >-
+          Proxmox's template list has no {{ resolver_template_name }} for {{ rs_arch.stdout | trim }}.
+          Update it on the host (pveam update), then press Retry on the Midway's Setup page (or sudo funhau5-setup --retry).
+      when: rs_template_file == ''
+
+    - name: "Download {{ rs_template_file }}"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        rs_fw_task: pve.yml
+        pve_method: POST
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/aplinfo"
+        pve_form:
+          storage: "{{ resolver_template_storage }}"
+          template: "{{ rs_template_file }}"
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        rs_template: "{{ resolver_template_storage }}:vztmpl/{{ rs_template_file }}"
+
+    - name: "Downloaded the template"
+      ansible.builtin.debug:
+        msg: "Downloaded {{ rs_template_file }} to the {{ resolver_template_storage }} storage (kept)."
+      changed_when: true

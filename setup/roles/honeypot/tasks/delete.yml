@@ -1,0 +1,219 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Delete one honeypot, as root with Stage 1's Proxmox token. Started by
+# honeypot.yml (the Midway's root runner, action honeypot_delete) with
+# honeypot_segment (HP01 ... HP99): the honeypot is the guest tagged with
+# that segment. Stops and deletes the guest, deletes its folder on the main
+# server (the log stream's key and the guest's SSH host key), then removes
+# the segment (its bridge and NIC parked as a spare). A honeypot that isn't
+# there is not an error: the folder and the segment are still removed if
+# they are there. Its log streams are stopped; its log folder is deleted
+# or kept (honeypot_logs: delete, the default, or keep: read-only, aged out
+# by its retention). Its clean backups (T-059) are deleted after the guest
+# is stopped and before it is deleted (afterwards the token can't reach
+# them); if that fails, the delete goes on and the result says how many are left.
+# Out: <honeypot_out>/result.json.
+
+- name: Check the input
+  ansible.builtin.assert:
+    that:
+      - honeypot_segment | default('') is match('^HP(0[1-9]|[1-9][0-9])$')
+      - honeypot_logs | default('delete') in ['delete', 'keep']
+    fail_msg: honeypot_segment must be HP01 ... HP99; honeypot_logs delete or keep.
+    quiet: true
+
+- name: Add a temporary folder for the firewall section's tasks
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: funhau5-honeypot-fw.
+  register: hp_fw_tmp_dir
+
+- name: Delete the honeypot
+  block:
+    - name: Keep it
+      ansible.builtin.set_fact:
+        fw_tmp: "{{ hp_fw_tmp_dir.path }}"
+        hp_seg_id: "{{ honeypot_segment | lower }}"
+        hp_backups_deleted: 0
+        hp_backups_left: 0
+
+    - name: Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: proxmox.yml
+
+    - name: The honeypots there
+      ansible.builtin.include_tasks: _find.yml
+
+    - name: The ones on this segment
+      ansible.builtin.set_fact:
+        hp_on_segment: >-
+          {{ hp_guests | selectattr('tags', 'search', '(^|;)' ~ hp_seg_id ~ '(;|$)') | list }}
+
+    - name: Stop if there is more than one
+      ansible.builtin.fail:
+        msg: >-
+          More than one honeypot is tagged {{ hp_seg_id }}
+          ({{ hp_on_segment | map(attribute='vmid') | join(', ') }}). Check them in Proxmox.
+      when: hp_on_segment | length > 1
+
+    # Disabled first (decided 2026-12-15): an exposed honeypot's forwards are
+    # taken back before its guest goes.
+    - name: Take its forwards back
+      when: hp_on_segment | length == 1 and hp_on_segment[0].tags is search('(^|;)' ~ honeypot_exposed_tag ~ '(;|$)')
+      block:
+        - name: The firewall
+          ansible.builtin.include_tasks: _firewall.yml
+
+        - name: Its forwards on WAN 2
+          ansible.builtin.include_tasks: _wan2.yml
+          vars:
+            hp_wan2_entry: unexpose
+
+    - name: Delete the guest
+      when: hp_on_segment | length == 1
+      block:
+        - name: Keep it
+          ansible.builtin.set_fact:
+            hp_vmid: "{{ hp_on_segment[0].vmid | string }}"
+            hp_name: "{{ hp_on_segment[0].name | default('') }}"
+
+        - name: "Stop the guest {{ hp_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: POST
+            pve_path: "/nodes/{{ hp_on_segment[0].node }}/lxc/{{ hp_vmid }}/status/stop"
+          when: hp_on_segment[0].status | default('') != 'stopped'
+
+        # Before the guest goes: once it is deleted, Proxmox checks a backup's
+        # delete against /vms/<id>, where the token has no rights any more
+        # (VM.Backup came through the guest's pool).
+        - name: Delete its clean backups
+          block:
+            - name: Find them
+              ansible.builtin.include_tasks: _backup_find.yml
+
+            - name: Count them
+              ansible.builtin.set_fact:
+                hp_backups_left: "{{ hp_backups | length }}"
+
+            - name: Delete them
+              ansible.builtin.include_tasks: _backup_delete.yml
+              vars:
+                hp_backups_gone: "{{ hp_backups }}"
+
+            - name: Deleted
+              ansible.builtin.set_fact:
+                hp_backups_deleted: "{{ hp_backups | length }}"
+                hp_backups_left: 0
+          rescue:
+            - name: Couldn't
+              ansible.builtin.debug:
+                msg: >-
+                  Its clean backups on {{ honeypot_backup_storage }} weren't all deleted:
+                  {{ ansible_failed_result.msg | default('a step failed') }} Delete them in Proxmox.
+
+        - name: "Delete the guest {{ hp_vmid }}"
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: DELETE
+            pve_path: "/nodes/{{ hp_on_segment[0].node }}/lxc/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
+
+        - name: "Deleted the guest"
+          ansible.builtin.debug:
+            msg: "Deleted {{ hp_name }} (container {{ hp_vmid }})."
+          changed_when: true
+
+    # Its address goes to the next honeypot. If the resolver can't be
+    # reached, the delete goes on: creating a honeypot writes the list again.
+    - name: Take it off the DNS resolver's list
+      when: hp_on_segment | length == 1 and hp_on_segment[0].tags is search('(^|;)' ~ honeypot_internet_tag ~ '(;|$)')
+      block:
+        - name: Write the list without it
+          ansible.builtin.include_tasks: _dns.yml
+          vars:
+            hp_dns_without: ["{{ hp_seg_id }}"]
+      rescue:
+        - name: Couldn't
+          ansible.builtin.debug:
+            msg: "The DNS resolver's list wasn't updated; the next honeypot's create does it."
+
+    - name: Stop its log streams
+      ansible.builtin.include_tasks: _streams.yml
+      vars:
+        hp_streams: stop
+        hp_logs_segment: "{{ hp_seg_id }}"
+
+    - name: Its logs
+      when: hp_on_segment | length == 1
+      block:
+        - name: Its log folder
+          ansible.builtin.include_tasks: _logs_find.yml
+          vars:
+            hp_logs_segment: "{{ hp_seg_id }}"
+
+        - name: Delete them
+          ansible.builtin.include_tasks: _logs_remove.yml
+          when: hp_logs_path | length > 0 and honeypot_logs | default('delete') == 'delete'
+
+        - name: Read the owner file, to keep them
+          ansible.builtin.slurp:
+            src: "{{ hp_logs_path }}/owner.json"
+          register: hp_logs_owner_raw
+          when: hp_logs_path | length > 0 and honeypot_logs | default('delete') == 'keep'
+
+        - name: Keep them (the parser ages them out)
+          ansible.builtin.copy:
+            dest: "{{ hp_logs_path }}/owner.json"
+            owner: root
+            group: root
+            mode: "0644"
+            content: >-
+              {{ (hp_logs_owner_raw.content | b64decode | from_json)
+              | combine({'state': 'kept', 'deleted': now().timestamp() | int}) | to_nice_json }}
+          when: hp_logs_path | length > 0 and honeypot_logs | default('delete') == 'keep'
+
+    - name: Delete the honeypot's own folder (stream key, host key)
+      ansible.builtin.file:
+        path: "{{ honeypot_state_dir }}/{{ hp_seg_id }}"
+        state: absent
+
+  always:
+    - name: Delete the temporary folder
+      ansible.builtin.file:
+        path: "{{ hp_fw_tmp_dir.path }}"
+        state: absent
+
+- name: Which segment
+  ansible.builtin.set_fact:
+    segment_name: "{{ honeypot_segment }}"
+
+- name: Remove the segment
+  ansible.builtin.include_role:
+    name: segment
+    tasks_from: remove.yml
+
+- name: Read the segment's result
+  ansible.builtin.slurp:
+    src: "{{ segment_out }}/result.json"
+  register: hp_seg_raw
+
+- name: Write the result
+  ansible.builtin.copy:
+    dest: "{{ honeypot_out }}/result.json"
+    mode: "0600"
+    content: >-
+      {{ {'segment': honeypot_segment, 'deleted': hp_on_segment | length == 1,
+      'vmid': (hp_vmid | int) if hp_on_segment | length == 1 else none,
+      'name': hp_name | default(''),
+      'logs': ('none' if hp_logs_path | default('') | length == 0 else
+      ('kept' if honeypot_logs | default('delete') == 'keep' else 'deleted')),
+      'logs_folder': hp_logs_path | default('') | basename,
+      'backups_deleted': hp_backups_deleted | default(0) | int,
+      'backups_left': hp_backups_left | default(0) | int,
+      'segment_removed': (hp_seg_raw.content | b64decode | from_json).removed | default(false),
+      'bridge': (hp_seg_raw.content | b64decode | from_json).bridge | default('')} | to_json }}

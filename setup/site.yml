@@ -1,0 +1,109 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5 Stage 2: turns the Stage 1 base VM into the main server.
+# Started by setup.sh, which passes:
+#   funhau5_log      - the setup log (module entry points add their own to it)
+#   funhau5_version  - the release being set up
+# The operator (funhau5_operator, e.g. ringmaster) comes from
+# /etc/funhau5/install.json, written by Stage 1.
+#
+# Each section is a tag and can be run alone (setup.sh --tags <name>); the
+# Midway runs them one at a time as jobs (T-083). "bootstrap" is base and
+# midway: what bootstrap.sh runs before the Midway takes over. first_setup
+# runs every time, whatever the tags.
+# The resolver section (the honeypots' DNS resolver) needs the firewall
+# section done first; it runs in three plays: the core's part here, then
+# inside the resolver over SSH, then the core again to close its build.
+# Sections still to come: finish.
+
+- name: Funhau5 Stage 2
+  hosts: localhost
+  gather_facts: false
+
+  vars:
+    funhau5_install_file: /etc/funhau5/install.json
+
+  pre_tasks:
+    - name: Read the install's settings
+      when: funhau5_operator is not defined
+      tags: [always]
+      block:
+        - name: Read the install's settings
+          ansible.builtin.slurp:
+            src: "{{ funhau5_install_file }}"
+          register: funhau5_install_raw
+
+        - name: Keep the operator's name
+          ansible.builtin.set_fact:
+            funhau5_operator: "{{ (funhau5_install_raw.content | b64decode | from_json).operator | default('') }}"
+
+    - name: Check the operator's name
+      ansible.builtin.assert:
+        that:
+          - funhau5_operator is string
+          - funhau5_operator is match('^[a-z_][a-z0-9_-]{0,31}$')
+          - funhau5_operator != 'root'
+        fail_msg: >-
+          No operator: {{ funhau5_install_file }} needs an "operator" (the user
+          Stage 1 made, e.g. ringmaster). Start setup with setup.sh, not
+          ansible-playbook directly.
+        quiet: true
+      tags: [always]
+
+  roles:
+    - role: first_setup
+      tags: [always]
+    # The Midway's packages, the main server's certificate, the console line.
+    - role: base
+      tags: [bootstrap, base]
+    - role: midway
+      tags: [bootstrap, midway]
+    - role: tools
+      tags: [tools]
+    - role: firewall
+      tags: [firewall]
+    - role: resolver
+      tags: [resolver]
+    # The core's playbooks for honeypot segments and honeypots, for the
+    # Midway's root runner (installed only; made on demand).
+    - role: segment
+      tags: [firewall]
+    # What honeypot modules need: their user (rigger), their runner's
+    # playbook and the built-in modules (installed only).
+    - role: honeypot
+      tags: [firewall]
+    # One ringmaster password everywhere (T-034): SHA-512 hashes, the watcher
+    # and retry timer, and the operator's hash passed on to every firewall.
+    - role: login
+      tags: [firewall]
+    # The log disk, the log stream and parser users, programs and units
+    # (honeypot folders and streams are made per honeypot by the core).
+    - role: logs
+      tags: [logs]
+    # Bigtop exports: Fluent Bit (as crier), stopped until a log server is
+    # on (the Midway's runner writes its config).
+    - role: exports
+      tags: [exports]
+    # The operator's desktop over RDP, with Firefox: last, so the rest
+    # doesn't wait for it.
+    - role: desktop
+      tags: [desktop]
+
+- name: Funhau5 Stage 2, inside the DNS resolver
+  hosts: resolver
+  gather_facts: false
+  tags: [resolver]
+  roles:
+    - role: resolver_guest
+
+- name: Funhau5 Stage 2, the DNS resolver's last steps
+  hosts: localhost
+  gather_facts: false
+  tags: [resolver]
+  tasks:
+    - name: Finish the DNS resolver
+      ansible.builtin.include_role:
+        name: resolver
+        tasks_from: finish.yml

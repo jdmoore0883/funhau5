@@ -1,0 +1,31 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- Where the DNS resolver gets its answers, changed as a job. form, errors:
+    the form to show again. #}
+{%- set mode = form.mode if form else ('' if upstream is none else ('forward' if upstream else 'self')) %}
+{%- set servers = form.servers if form else (upstream or []) | join(', ') %}
+<section class="section" id="upstream">
+  <h2 class="subheading">Where answers come from</h2>
+  <form class="panel form" method="post" action="{{ url_for('main.resolver_upstream') }}#upstream">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    {%- if upstream_job %}
+    <p class="sub"><a href="{{ url_for('main.job_detail', job_id=upstream_job.id) }}">A change is {{ 'running' if upstream_job.state == 'running' else 'waiting' }}</a>: this works again once it is done.</p>
+    {%- endif %}
+    {%- if upstream is none %}
+    <p class="sub check-failed">The present setting can't be read. Run Stage 2 again if this stays.</p>
+    {%- endif %}
+    {%- for e in errors %}
+    <p class="alert" role="alert">{{ e }}</p>
+    {%- endfor %}
+    <fieldset class="choice">
+      <legend class="sub">The resolver:</legend>
+      <label><input type="radio" name="mode" value="self" required{{ ' checked' if mode == 'self' }}> looks names up itself (the default)</label>
+      <label><input type="radio" name="mode" value="forward" required{{ ' checked' if mode == 'forward' }}> asks these DNS servers</label>
+    </fieldset>
+    <label for="upstream-servers">DNS servers (up to 4 public IPv4 addresses)</label>
+    <input id="upstream-servers" name="servers" value="{{ servers }}" placeholder="9.9.9.10, 149.112.112.10" maxlength="200" autocomplete="off">
+    <p class="sub">Pick servers that don't filter: one that blocks malicious names hides the answers worth capturing. They will see every name the honeypots look up. Your router or a DNS server at home won't work: the resolver can't reach private networks.</p>
+    <p class="sub">Each server is tested first, and the old setting is put back if lookups fail. Lookups pause for a few seconds.</p>
+    <button class="button" type="submit"{{ ' disabled' if upstream_job }}>Change</button>
+  </form>
+</section>

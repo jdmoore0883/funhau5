@@ -1,0 +1,238 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The syslog listener (T-054), after the log disk: rsyslog takes the
+# firewall's remote logging on LAN 1, keeps its WAN 2 lines in a local file,
+# and a local stream follows that file into the firewall's log folder
+# (fw-<id>) for the parser. Needs the firewall section's answer
+# (firewall_log_file, from the module's set_logging); without it, says so
+# and goes on. Running it again changes nothing.
+
+- name: Look for the firewall's logging answer
+  ansible.builtin.stat:
+    path: "{{ firewall_log_file }}"
+  register: logs_fw_answer
+
+- name: Say so if there is none
+  ansible.builtin.debug:
+    msg: >-
+      The firewall doesn't send its log yet ({{ firewall_log_file }} is missing): run the firewall section,
+      then the logs section again (sudo funhau5-setup firewall, then logs).
+  when: not logs_fw_answer.stat.exists
+
+- name: The listener
+  when: logs_fw_answer.stat.exists
+  block:
+    - name: Read the firewall's logging answer
+      ansible.builtin.slurp:
+        src: "{{ firewall_log_file }}"
+      register: logs_fw_raw
+
+    - name: Read the firewall module's manifest
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/roles/{{ firewall_module }}/manifest.yml"
+        name: logs_fw_manifest
+
+    - name: Keep what the listener needs
+      ansible.builtin.set_fact:
+        fw_syslog_cfg: "{{ logs_fw_raw.content | b64decode | from_json }}"
+        fw_syslog_log: "{{ logs_fw_manifest.log | default({}) }}"
+
+    - name: Keep the interfaces and the separator
+      ansible.builtin.set_fact:
+        fw_syslog_wan2: "{{ fw_syslog_cfg.interfaces.wan2 | default('') }}"
+        fw_syslog_honeypots: >-
+          {{ fw_syslog_cfg.interfaces | default({}) | dict2items
+          | selectattr('key', 'match', '^hp[0-9]{2}$') | map(attribute='value') | list }}
+        fw_syslog_sep: "{{ {',': 44, ';': 59, '|': 124, ' ': 32}[fw_syslog_log.separator | default('')] | default(0) }}"
+
+    - name: Check them
+      ansible.builtin.assert:
+        that:
+          - fw_syslog_log.program | default('') is match('^[A-Za-z0-9_.-]{1,48}$')
+          - fw_syslog_log.interface_field | default(0) | int > 0
+          - fw_syslog_log.destination_field | default(0) | int > 0
+          - fw_syslog_sep | int > 0
+          - fw_syslog_log.format is mapping
+          - fw_syslog_wan2 is match('^[a-z0-9_.]{1,15}$')
+          - fw_syslog_honeypots | reject('match', '^[a-z0-9_.]{1,15}$') | list | length == 0
+          - fw_syslog_cfg.vmid | default(0) | int > 0
+        fail_msg: >-
+          The firewall module's log description (its manifest's log:) or its logging answer
+          ({{ firewall_log_file }}) is incomplete.
+        quiet: true
+
+    - name: Install rsyslog
+      ansible.builtin.apt:
+        name: rsyslog
+        state: present
+
+    - name: The listener's folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ logs_syslog_senders | dirname }}", group: root, mode: "0755"}
+        - {path: "{{ logs_syslog_dir }}", group: "{{ honeypot_logs_parse_user }}", mode: "0750"}
+
+    # Other source classes in the file (honeypots, later) are kept; the
+    # firewall's entry is always its LAN 1 address.
+    - name: Read the sender allowlist
+      ansible.builtin.slurp:
+        src: "{{ logs_syslog_senders }}"
+      register: logs_senders_raw
+      failed_when: false
+
+    - name: Write the sender allowlist
+      ansible.builtin.copy:
+        dest: "{{ logs_syslog_senders }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ logs_senders | to_nice_json(indent=2) }}\n"
+      vars:
+        logs_senders_old: >-
+          {{ (logs_senders_raw.content | b64decode | from_json).table | default([])
+          if logs_senders_raw.content is defined else [] }}
+        logs_senders:
+          version: 1
+          nomatch: ""
+          type: string
+          table: >-
+            {{ [{'index': firewall_transit_fw, 'value': 'firewall'}]
+            + (logs_senders_old | rejectattr('value', 'equalto', 'firewall')
+            | rejectattr('index', 'equalto', firewall_transit_fw) | list) }}
+      register: logs_senders_file
+
+    - name: Install the roll script
+      ansible.builtin.template:
+        src: funhau5-syslog-roll.j2
+        dest: "{{ logs_syslog_roll }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The forced command a guest runs, here for the listener's file.
+    - name: Install the firewall log's stream command
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/roles/honeypot/templates/stream-command.sh.j2"
+        dest: "{{ logs_syslog_command }}"
+        owner: root
+        group: root
+        mode: "0755"
+      vars:
+        hs_logs: ["{{ logs_syslog_file }}"]
+      register: logs_fw_command
+
+    - name: Write the listener's settings (checked by rsyslog first)
+      ansible.builtin.template:
+        src: rsyslog-funhau5.conf.j2
+        dest: "{{ logs_syslog_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: rsyslogd -N1 -f %s
+      register: logs_syslog_settings
+
+    - name: Start rsyslog (again after a change)
+      ansible.builtin.systemd_service:
+        name: rsyslog.service
+        enabled: true
+        state: "{{ 'restarted' if logs_syslog_settings.changed else 'started' }}"
+      when: not ansible_check_mode
+
+    - name: Reload the allowlist
+      ansible.builtin.command:
+        argv: [systemctl, kill, -s, HUP, rsyslog.service]
+      changed_when: true
+      when: logs_senders_file.changed and not logs_syslog_settings.changed and not ansible_check_mode
+
+    - name: Look for the log disk
+      ansible.builtin.command:
+        argv: [findmnt, -n, -o, "FSTYPE,OPTIONS", --mountpoint, "{{ honeypot_logs_dir }}"]
+      register: logs_fw_mount
+      changed_when: false
+      failed_when: false
+
+    - name: The firewall's log folder and stream
+      when: logs_fw_mount.rc == 0 and logs_fw_mount.stdout is search('^xfs .*prjquota')
+      vars:
+        hp_logs_segment: "{{ logs_fw_segment }}"
+        hp_vmid: "{{ fw_syslog_cfg.vmid | int }}"
+        hp_name: "{{ fw_syslog_cfg.name | default('firewall') }}"
+        honeypot_module: "{{ fw_syslog_cfg.module | default(firewall_module) }}"
+        hp_manifest:
+          logs:
+            - path: "{{ logs_syslog_file }}"
+              format: "{{ fw_syslog_log.format }}"
+      block:
+        - name: Find its log folder
+          ansible.builtin.include_role:
+            name: honeypot
+            tasks_from: _logs_find.yml
+
+        - name: Keep an earlier firewall's logs (the parser ages them out)
+          ansible.builtin.copy:
+            dest: "{{ item.item.path }}/owner.json"
+            owner: root
+            group: root
+            mode: "0644"
+            content: >-
+              {{ item.content | b64decode | from_json
+              | combine({'state': 'kept', 'deleted': now().timestamp() | int}) | to_nice_json }}
+          loop: "{{ hp_logs_owners.results | selectattr('content', 'defined') | list }}"
+          loop_control:
+            label: "{{ item.item.path | basename }}"
+          when: >-
+            (item.content | b64decode | from_json).state | default('') == 'live'
+            and (item.content | b64decode | from_json).vmid | default('') | string != hp_vmid | string
+
+        - name: Make one
+          ansible.builtin.include_role:
+            name: honeypot
+            tasks_from: _logs.yml
+          when: hp_logs_path | length == 0
+
+        - name: The manifest's format (it may have changed)
+          ansible.builtin.copy:
+            dest: "{{ hp_logs_path }}/format.json"
+            owner: root
+            group: root
+            mode: "0644"
+            content: "{{ hp_manifest.logs | to_nice_json }}"
+
+        - name: The stream's settings folder
+          ansible.builtin.file:
+            path: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ logs_fw_segment }}-0.service.d"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Write the stream's settings
+          ansible.builtin.template:
+            src: stream-local.conf.j2
+            dest: "/etc/systemd/system/{{ honeypot_logs_unit }}@{{ logs_fw_segment }}-0.service.d/instance.conf"
+            owner: root
+            group: root
+            mode: "0644"
+          register: logs_fw_unit
+
+        - name: Start the stream, now and at boot
+          ansible.builtin.systemd_service:
+            name: "{{ honeypot_logs_unit }}@{{ logs_fw_segment }}-0.service"
+            enabled: true
+            state: "{{ 'restarted' if (logs_fw_unit.changed or logs_fw_command.changed) else 'started' }}"
+            daemon_reload: "{{ logs_fw_unit.changed }}"
+          when: not ansible_check_mode
+
+    - name: Say so if there is no log disk
+      ansible.builtin.debug:
+        msg: >-
+          No log disk on {{ honeypot_logs_dir }}: the firewall's lines are kept in
+          {{ logs_syslog_file }} but not yet parsed.
+      when: logs_fw_mount.rc != 0 or logs_fw_mount.stdout is not search('^xfs .*prjquota')

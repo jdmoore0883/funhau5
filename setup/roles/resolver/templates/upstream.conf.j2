@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 (Stage 2, and the Midway when the upstream changes).
+{% if resolver_servers | length > 0 %}
+# Lookups are forwarded to these DNS servers (plain DNS, port 53).
+forward-zone:
+    name: "."
+{% for server in resolver_servers %}
+    forward-addr: {{ server }}
+{% endfor %}
+{% else %}
+# No upstream: Unbound looks names up itself (recursion).
+{% endif %}

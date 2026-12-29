@@ -1,0 +1,97 @@
+#!/bin/sh
+{# SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 jdmoore0883
+    Not rendered: nothing in the guest names the project.
+
+    The log stream's forced command (decided 2026-12-14, module-contract.md),
+    rendered by the core with the module's log files and installed by the
+    module's build, unchanged. The main server's request comes in
+    SSH_ORIGINAL_COMMAND:
+      check                      -> "ok <number of files>"
+      <index> <inode> <offset>   -> a header line "<inode> <offset>", then
+                                    that file's bytes from there on, live.
+    The header says which file and where the bytes start: the same inode and
+    offset when nothing changed; the rest of the rotated file (<file>.1)
+    when the stream stopped before a rotation (the connection then ends, and
+    the next request moves on to the new file); otherwise the current file
+    from 0 (the main server notes a gap when the inode or offset differs
+    from what it asked for). A live stream ends when the file is rotated or
+    truncated, or when the connection is gone; the main server reconnects. -#}
+# Sends one log file, read-only. Usage: check | <index> <inode> <offset>
+set -u
+set -f
+
+files='{{ hs_logs | join("\n") }}'
+count={{ hs_logs | length }}
+
+fail() {
+	echo "error: $1" >&2
+	exit 1
+}
+ino() { stat -L -c %i -- "$1" 2>/dev/null; }
+size() { stat -L -c %s -- "$1" 2>/dev/null; }
+ppid_now() {
+	read -r _ _ _ p _ </proc/$$/stat && echo "$p"
+}
+
+# shellcheck disable=SC2086 # split on purpose; globbing is off
+set -- ${SSH_ORIGINAL_COMMAND:-}
+
+if [ "$#" -eq 1 ] && [ "$1" = check ]; then
+	echo "ok $count"
+	exit 0
+fi
+
+[ "$#" -eq 3 ] || fail "bad request"
+for v in "$@"; do
+	# Plain decimal numbers only (no leading zeros: no octal surprises), at
+	# most 18 digits.
+	case $v in
+	'' | *[!0-9]* | 0?* | ???????????????????*) fail "bad request" ;;
+	esac
+done
+index=$1
+want_ino=$2
+offset=$3
+[ "$index" -lt "$count" ] || fail "no such file"
+
+file=$(printf '%s\n' "$files" | sed -n "$((index + 1))p")
+old="$file.1"
+
+# The rest of the rotated file, if that is where the last stream stopped.
+if [ "$want_ino" = "$(ino "$old")" ] && [ "$offset" -lt "$(size "$old")" ]; then
+	echo "$want_ino $offset"
+	exec tail -c "+$((offset + 1))" -- "$old"
+fi
+
+# Wait for the file if it isn't there yet (nothing logged so far).
+while ! cur=$(ino "$file") || [ -z "$cur" ]; do
+	[ "$(ppid_now)" = "$PPID" ] || exit 0
+	sleep 5
+done
+
+start=0
+if [ "$want_ino" = "$cur" ] && [ "$offset" -le "$(size "$file")" ]; then
+	start=$offset
+fi
+
+echo "$cur $start"
+tail -c "+$((start + 1))" -f -- "$file" &
+pid=$!
+trap 'kill "$pid" 2>/dev/null' EXIT HUP INT TERM
+
+last=$(size "$file")
+while kill -0 "$pid" 2>/dev/null; do
+	sleep 2
+	# The connection is gone (its session process ended).
+	[ "$(ppid_now)" = "$PPID" ] || exit 0
+	now=$(ino "$file") || now=
+	if [ "$now" != "$cur" ]; then
+		# Rotated: let tail finish the old file, then end.
+		sleep 2
+		exit 0
+	fi
+	s=$(size "$file") || s=0
+	[ "$s" -ge "$last" ] || exit 0 # truncated
+	last=$s
+done

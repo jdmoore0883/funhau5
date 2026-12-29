@@ -1,0 +1,317 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Entry point set_uplink: set one WAN to DHCP or to a static address. In
+# (from the core): funhau5_input with segments (for the API) and segment:
+# name, role (uplink or honeypot_uplink), nic, address (dhcp, or an IPv4
+# address) and, for an address, prefix and gateway. The interface must
+# already be assigned. Results: changed, detail, address (the one it has
+# now); no requests. Running it again changes nothing, and finishes a change
+# that stopped halfway.
+#
+# A DHCP interface has the gateway <NAME>_DHCP (OPNsense's own, gone with
+# DHCP); a static one gets <NAME>_STATIC, made here. Rules that send traffic
+# through the WAN name its gateway, so they are moved to the new one. Until
+# they are, the egress guards (_policy.yml) keep that traffic off the other
+# WAN. WAN 1's gateway is the firewall's default one; WAN 2's never is.
+
+- name: Read the core's input
+  ansible.builtin.include_tasks: _input.yml
+
+- name: Check the segment
+  ansible.builtin.assert:
+    that:
+      - funhau5_input.segment is mapping
+      - funhau5_input.segment.name | default('') is match('^[a-z][a-z0-9]{0,15}$')
+      - funhau5_input.segment.role | default('') in ['uplink', 'honeypot_uplink']
+      - funhau5_input.segment.nic | default('') | string is match('^[0-9]+$')
+      - >-
+        funhau5_input.segment.address | default('') == 'dhcp'
+        or (funhau5_input.segment.address | default('') is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}$')
+        and funhau5_input.segment.gateway | default('') is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}$')
+        and funhau5_input.segment.prefix | default('') | string is match('^[0-9]{1,2}$'))
+    fail_msg: set_uplink needs a WAN, and dhcp or an IPv4 address with its prefix and gateway.
+    quiet: true
+
+- name: OPNsense's interfaces
+  ansible.builtin.include_tasks: _interfaces.yml
+
+- name: Keep the WAN's names
+  ansible.builtin.set_fact:
+    opn_up_if: "vtnet{{ funhau5_input.segment.nic | int }}"
+    opn_up_static: "{{ funhau5_input.segment.address != 'dhcp' }}"
+    opn_up_changed: false
+
+- name: Stop if the WAN isn't assigned
+  ansible.builtin.fail:
+    msg: "The firewall has no interface on {{ opn_up_if }} ({{ funhau5_input.segment.name | upper }}). Finish setup first (the Midway's Setup page)."
+  when: opn_up_if not in opn_ifs
+
+- name: Keep its OPNsense name
+  ansible.builtin.set_fact:
+    opn_up_ident: "{{ opn_ifs[opn_up_if].identifier }}"
+    opn_up_base: "{{ opn_ifs[opn_up_if].description | default(opn_ifs[opn_up_if].identifier, true) | upper }}"
+
+- name: Keep the gateway it should have
+  ansible.builtin.set_fact:
+    opn_up_gw: "{{ opn_up_base ~ ('_STATIC' if opn_up_static | bool else '_DHCP') }}"
+
+# Everything the change needs is looked up before anything is changed.
+- name: Ask OPNsense for its interface assignments
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: interfaces/assignment/search_item
+
+- name: Find the WAN's assignment
+  ansible.builtin.set_fact:
+    opn_up_rows: >-
+      {{ opn_json.rows | default([]) | selectattr('if', 'defined') | selectattr('if', 'equalto', opn_up_if) | list
+      + opn_json.rows | default([]) | rejectattr('if', 'defined') | selectattr('device', 'defined')
+      | selectattr('device', 'equalto', opn_up_if) | list }}
+
+- name: Stop if it isn't there
+  ansible.builtin.fail:
+    msg: "The firewall didn't give the assignment of {{ opn_up_if }} (answer {{ opn_status }}). Nothing was changed."
+  when: opn_status | int != 200 or opn_up_rows | length != 1
+
+- name: Keep its id
+  ansible.builtin.set_fact:
+    opn_up_id: "{{ opn_up_rows[0].uuid | default(opn_up_rows[0].identifier | default('')) }}"
+
+- name: Read the assignment
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "interfaces/assignment/get_item/{{ opn_up_id }}"
+
+- name: Keep the assignment
+  ansible.builtin.set_fact:
+    opn_up_item: "{{ opn_json.interface | default({}) }}"
+
+# The field names are read from the API's answer, as in add_segment.
+- name: Pick its address fields
+  ansible.builtin.set_fact:
+    opn_up_addr_field: "{{ ['ipaddr', 'ipaddr4', 'address4', 'ipv4_address'] | select('in', opn_up_item) | first | default('') }}"
+    opn_up_prefix_field: "{{ ['subnet', 'subnet4', 'subnetbits4', 'ipv4_subnet'] | select('in', opn_up_item) | first | default('') }}"
+    opn_up_gw_field: "{{ ['gateway', 'gateway4', 'gatewayv4', 'ipv4_gateway'] | select('in', opn_up_item) | first | default('') }}"
+    opn_up_static_opt: >-
+      {{ ['staticv4', 'static'] | select('in', opn_up_item.type4 if opn_up_item.type4 | default('') is mapping else ['staticv4'])
+      | first | default('') }}
+
+- name: Stop if the assignment API has no fields this module knows
+  ansible.builtin.fail:
+    msg: >-
+      The firewall's assignment API has no address and gateway fields this module knows
+      (answer {{ opn_status }}; fields: {{ opn_up_item.keys() | join(', ') | default('none', true) }}).
+      Nothing was changed.
+  when: opn_up_addr_field == '' or opn_up_gw_field == '' or opn_up_static_opt == '' or 'type4' not in opn_up_item
+
+- name: Ask OPNsense for its gateways
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: routing/settings/search_gateway
+
+- name: Stop if OPNsense didn't list them
+  ansible.builtin.fail:
+    msg: "The firewall didn't list its gateways (answer {{ opn_status }}). Nothing was changed."
+  when: opn_status | int != 200
+
+- name: Find this module's gateway for the WAN
+  ansible.builtin.set_fact:
+    opn_up_gw_rows: >-
+      {{ opn_json.rows | default([]) | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', opn_up_base ~ '_STATIC') | list }}
+
+- name: Does the WAN already have this address?
+  ansible.builtin.set_fact:
+    opn_up_same: >-
+      {{ (opn_ifs[opn_up_if].link_type | default('', true) == 'static'
+      and opn_ifs[opn_up_if].addr4 | default('', true) == funhau5_input.segment.address ~ '/' ~ funhau5_input.segment.prefix
+      and opn_up_gw_rows | length > 0
+      and opn_up_gw_rows[0].gateway | default('') == funhau5_input.segment.gateway)
+      if opn_up_static | bool else opn_ifs[opn_up_if].link_type | default('', true) == 'dhcp' }}
+
+- name: The static gateway
+  when: opn_up_static | bool and not opn_up_same | bool
+  block:
+    - name: "Set the gateway {{ opn_up_gw }} ({{ funhau5_input.segment.gateway }})"
+      ansible.builtin.include_tasks: _gateway.yml
+      vars:
+        opn_gwy_uuid: "{{ opn_up_gw_rows[0].uuid if opn_up_gw_rows | length > 0 else '' }}"
+        opn_gwy_address: "{{ funhau5_input.segment.gateway }}"
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take the gateway {{ funhau5_input.segment.gateway }} (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}. Nothing was changed.
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+- name: Change the address
+  when: not opn_up_same | bool
+  block:
+    - name: "Set {{ opn_up_base }} to {{ funhau5_input.segment.address }}"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "interfaces/assignment/set_item/{{ opn_up_id }}"
+        opn_method: POST
+        opn_body:
+          interface: >-
+            {{ {'type4': opn_up_static_opt if opn_up_static | bool else 'dhcp',
+            opn_up_gw_field: opn_up_gw if opn_up_static | bool else '',
+            opn_up_addr_field: ('' if not opn_up_static | bool else funhau5_input.segment.address
+            if opn_up_prefix_field != '' else funhau5_input.segment.address ~ '/' ~ funhau5_input.segment.prefix)}
+            | combine({opn_up_prefix_field: funhau5_input.segment.prefix | string if opn_up_static | bool else ''}
+            if opn_up_prefix_field != '' else {}) }}
+
+    - name: Keep the answer
+      ansible.builtin.set_fact:
+        opn_up_taken: "{{ opn_status | int == 200 and opn_json.result | default('') == 'saved' }}"
+        opn_up_why: "{{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}"
+
+    # Nothing is applied yet: put the saved gateway back as it was, too.
+    - name: Undo the gateway if the address was refused
+      when: not opn_up_taken | bool and opn_up_static | bool
+      block:
+        - name: Put the old one back
+          ansible.builtin.include_tasks: _gateway.yml
+          vars:
+            opn_gwy_uuid: "{{ opn_up_gw_rows[0].uuid }}"
+            opn_gwy_address: "{{ opn_up_gw_rows[0].gateway }}"
+          when: opn_up_gw_rows | length > 0
+
+        - name: Find the new one
+          ansible.builtin.include_tasks: _api.yml
+          vars:
+            opn_path: routing/settings/search_gateway
+          when: opn_up_gw_rows | length == 0
+
+        - name: Remove it
+          ansible.builtin.include_tasks: _api.yml
+          vars:
+            opn_path: "routing/settings/del_gateway/{{ opn_up_new.uuid }}"
+            opn_method: POST
+            opn_body: {}
+          loop: "{{ opn_json.rows | default([]) | selectattr('name', 'defined') | selectattr('name', 'equalto', opn_up_gw) | list }}"
+          loop_control:
+            loop_var: opn_up_new
+            label: "{{ opn_up_new.name }}"
+          when: opn_up_gw_rows | length == 0
+
+    - name: Stop if OPNsense didn't take the address
+      ansible.builtin.fail:
+        msg: "The firewall didn't take the address: {{ opn_up_why }}. It keeps the one it had."
+      when: not opn_up_taken | bool
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_up_changed: true
+
+# Applied every time: a run that stopped halfway may have saved the change
+# without applying it.
+- name: Apply the address, then the gateways
+  ansible.builtin.include_tasks: _apply.yml
+  loop: [interfaces/assignment/reconfigure, routing/settings/reconfigure]
+  loop_control:
+    loop_var: opn_apply_path
+
+- name: No address seen yet
+  ansible.builtin.set_fact:
+    opn_up_addr: ""
+
+- name: Wait for the address (up to a minute)
+  ansible.builtin.include_tasks: _wait_uplink.yml
+  loop: "{{ range(0, 12) | list }}"
+  loop_control:
+    loop_var: opn_wait_try
+  when: opn_up_addr == ''
+
+- name: Stop if it has none
+  ansible.builtin.fail:
+    msg: >-
+      {{ opn_up_base }} is set to {{ funhau5_input.segment.address }}, but the firewall
+      {{ 'does not show that address' if opn_up_static | bool else 'got no address from your router' }}
+      within a minute. Try again once that is fixed, or set another address.
+  when: opn_up_addr == ''
+
+- name: Find the rules that send traffic through this WAN
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: firewall/filter/search_rule
+    opn_method: POST
+    opn_body:
+      current: 1
+      rowCount: -1
+      searchPhrase: "Funhau5 "
+
+- name: Stop if OPNsense didn't list them
+  ansible.builtin.fail:
+    msg: "{{ opn_up_base }} has its address, but the firewall didn't list its rules (answer {{ opn_status }}). Try again."
+  when: opn_status | int != 200
+
+# This module's rules only, and only those on this WAN's other gateway.
+- name: Keep the ones on the old gateway
+  ansible.builtin.set_fact:
+    opn_up_rules: >-
+      {{ opn_json.rows | default([]) | selectattr('description', 'defined') | selectattr('description', 'match', '^Funhau5 ')
+      | selectattr('gateway', 'defined') | selectattr('gateway', 'string')
+      | selectattr('gateway', 'match', '^' ~ opn_up_base ~ ('_DHCP' if opn_up_static | bool else '_STATIC') ~ '( |$)') | list }}
+
+- name: Move them to the new gateway
+  when: opn_up_rules | length > 0
+  block:
+    - name: Move each rule
+      ansible.builtin.include_tasks: _rule_gateway.yml
+      loop: "{{ opn_up_rules }}"
+      loop_control:
+        loop_var: opn_rg_rule
+        label: "{{ opn_rg_rule.description }}"
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_up_changed: true
+
+- name: Apply the firewall rules (they follow the WAN's address and gateway)
+  ansible.builtin.include_tasks: _apply.yml
+  vars:
+    opn_apply_path: firewall/filter/apply
+
+- name: The static gateway isn't needed with DHCP
+  when: not opn_up_static | bool and opn_up_gw_rows | length > 0
+  block:
+    - name: "Remove {{ opn_up_base }}_STATIC"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: "routing/settings/del_gateway/{{ opn_up_gw_rows[0].uuid }}"
+        opn_method: POST
+        opn_body: {}
+
+    - name: Stop if OPNsense didn't remove it
+      ansible.builtin.fail:
+        msg: >-
+          {{ opn_up_base }} uses DHCP now, but the firewall didn't remove the old gateway
+          (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'deleted'
+
+    - name: Apply it
+      ansible.builtin.include_tasks: _apply.yml
+      vars:
+        opn_apply_path: routing/settings/reconfigure
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_up_changed: true
+
+- name: Write the results file
+  ansible.builtin.copy:
+    dest: "{{ opn_out }}/results.yml"
+    mode: "0600"
+    content: "{{ opn_results | to_nice_yaml(indent=2) }}"
+  vars:
+    opn_results:
+      changed: "{{ opn_up_changed | bool }}"
+      detail: >-
+        {{ opn_up_base }}: {{ opn_up_addr }} ({{ 'static' if opn_up_static | bool else 'DHCP' }}),
+        rules moved: {{ opn_up_rules | length }}
+      address: "{{ opn_up_addr }}"
+      requests: []

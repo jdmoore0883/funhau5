@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: one honeypot log file's stream (instance <segment>-<index>). The
+# core writes each instance's drop-in when the honeypot is enabled: its
+# address, port, index and folder (the resolver's, dns-<index>, by Stage 2), its write access, and the stream key and
+# the guest's host key as credentials (they stay root-only on disk).
+[Unit]
+Description=Funhau5 log stream %i
+After=network-online.target {{ logs_mount_unit }}
+Wants=network-online.target
+Requires={{ logs_mount_unit }}
+StartLimitIntervalSec=0
+
+[Service]
+User={{ honeypot_logs_stream_user }}
+Group={{ honeypot_logs_parse_user }}
+ExecStart=/usr/bin/python3 {{ logs_bin_dir }}/funhau5-logstream
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent
+# The guest ends the stream when it rotates the file: start again at once
+# (a few seconds); after a failure, back off up to five minutes.
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+UMask=0027
+# Hostile input comes in here: as little as possible around it.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# Only zone 2 (the honeypots), only out.
+IPAddressDeny=any
+IPAddressAllow={{ firewall_zone2_net }}
+MemoryMax=48M
+TasksMax=8
+CPUQuota=20%
+
+[Install]
+WantedBy=multi-user.target

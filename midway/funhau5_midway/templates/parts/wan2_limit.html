@@ -1,0 +1,24 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The limit on everything leaving through WAN 2 (limits.py). #}
+<section class="section" id="wan2-limit">
+  <h2 class="subheading">WAN 2 upload limit</h2>
+  <div class="panel">
+    {%- if not limits_applied %}
+    <p class="alert">Not active yet: this is saved, but the firewall doesn't apply it.</p>
+    {%- endif %}
+    <p class="sub">The most that may leave through WAN 2: every honeypot and the DNS resolver together. Empty for no limit. About 80% of your line's upload speed leaves room for everything else; less if a lot shares it.</p>
+    {%- if wan2_saved %}
+    <p class="sub" role="status">Saved.</p>
+    {%- endif %}
+    {%- if wan2_error %}
+    <p class="alert" role="alert">{{ wan2_error }}</p>
+    {%- endif %}
+    <form method="post" action="{{ url_for('main.firewall_wan2_limit') }}#wan2-limit" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="wan2-mbit">Limit (Mbit/s)</label>
+      <input id="wan2-mbit" class="input-small" name="mbit" value="{{ wan2_mbit }}" placeholder="no limit" inputmode="decimal" pattern="[0-9]{1,5}(\.[0-9]{1,3})?" autocomplete="off">
+      <button class="button" type="submit">Save</button>
+    </form>
+  </div>
+</section>

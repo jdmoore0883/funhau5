@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Funhau5: the log disk (XFS, project quotas: one per honeypot).
+[Unit]
+Description=Funhau5 log disk
+Before=local-fs.target
+
+[Mount]
+What=/dev/disk/by-uuid/{{ logs_uuid }}
+Where={{ honeypot_logs_dir }}
+Type=xfs
+Options={{ logs_mount_options }}
+
+[Install]
+WantedBy=local-fs.target

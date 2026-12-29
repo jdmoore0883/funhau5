@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-no-nag: installed by Funhau5's Rollout. Removes Proxmox's "No valid
+# subscription" pop-up. The pop-up appears when the web UI's check "status
+# !== 'active'" is true; the patch makes it "status === 'NoMoreNagging'",
+# which never is. Run by apt after every package change
+# (/etc/apt/apt.conf.d/86funhau5-no-nag), so an upgrade that restores the
+# original file is patched again.
+js=/usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
+[ -f "$js" ] || exit 0
+grep -q NoMoreNagging "$js" && exit 0
+sed -i -E "s/(data\.status\.toLowerCase\(\)) !== (['\"])active(['\"])/\1 === \2NoMoreNagging\3/" "$js" || true
+exit 0

@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# funhau5-login-sync: pass the operator's password hash on to the firewalls
+# (T-034), through the root runner's login_sync action. Started as root by
+# funhau5-login-watch.service when /etc/shadow changes, and by
+# funhau5-login-retry.service, with --if-pending, while a firewall waits.
+
+set -Eeuo pipefail
+
+readonly LOGIN_FILE=/etc/funhau5/logins.json
+readonly RUNNER=/opt/funhau5/bin/funhau5-run
+
+if [[ ${1:-} == --if-pending ]]; then
+  # Nothing waits: nothing to do.
+  /usr/bin/python3 - "$LOGIN_FILE" <<'PY' || exit 0
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        targets = json.load(f).get("targets", {})
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+sys.exit(0 if any(t.get("pending") for t in targets.values() if isinstance(t, dict)) else 1)
+PY
+elif [[ $# -gt 0 ]]; then
+  echo "usage: funhau5-login-sync [--if-pending]" >&2
+  exit 2
+fi
+
+printf '%s\n' '{"action": "login_sync", "input": {}}' | "$RUNNER"

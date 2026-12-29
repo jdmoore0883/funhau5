@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+"""The honeypot catalogue (T-084): honeypots to add, from the install's repo.
+
+The job worker asks the runner once a day (catalogue_check); the front
+page's "Select from catalogue" popup shows the last answer, with Check again.
+Add queues catalogue_fetch: the runner adds the module's files the way an
+upload is added, so it joins the honeypots list ready to install. Portspoof
+is built in and never in the catalogue.
+"""
+
+import json
+import logging
+import re
+
+from . import db, jobs
+
+log = logging.getLogger(__name__)
+
+CHECK_EVERY = 24 * 3600
+RETRY_EVERY = 3600
+_KEY = "catalogue_status"
+_NAME = re.compile(r"^honeypot_[a-z0-9_]{1,40}$")
+_VERSION = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")
+_CORE = re.compile(r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(dev|alpha|beta)\.[0-9]{1,6})?$")
+MAX_MODULES = 200
+
+
+def load(con):
+    """The last check's result, or None."""
+    raw = db.get_setting(con, _KEY)
+    try:
+        value = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _plain(value, limit):
+    return re.sub(r"[^ -~]", "?", str(value or ""))[:limit]
+
+
+def _clean(modules):
+    """The runner's modules, checked again; the ones that don't fit are left out."""
+    out = []
+    for m in modules if isinstance(modules, list) else []:
+        if not isinstance(m, dict) or len(out) >= MAX_MODULES:
+            continue
+        name, version, core = m.get("name"), str(m.get("version", "")), str(m.get("core", ""))
+        if not (isinstance(name, str) and _NAME.match(name) and _VERSION.match(version)):
+            continue
+        out.append(
+            {
+                "name": name,
+                "title": _plain(m.get("title") or name, 60),
+                "version": version,
+                "core": core if _CORE.match(core) else "",
+                "summary": _plain(m.get("summary"), 300),
+                "installable": m.get("installable") is True,
+            }
+        )
+    return out
+
+
+def save(con, ok, message, data):
+    """Keep one check's result; a failed check keeps the last good list."""
+    before = load(con) or {}
+    status = {
+        "checked": db.now(),
+        "ok": bool(ok),
+        "message": _plain(message, 300),
+        "modules": before.get("modules", []),
+    }
+    if ok and isinstance(data, dict):
+        status["modules"] = _clean(data.get("modules"))
+    db.set_setting(con, _KEY, json.dumps(status))
+
+
+def due(con):
+    """True when the last check is a day old (an hour after a failure), or there is none."""
+    status = load(con)
+    if status is None or not isinstance(status.get("checked"), (int, float)):
+        return True
+    wait = CHECK_EVERY if status.get("ok") else RETRY_EVERY
+    return db.now() - status["checked"] >= wait
+
+
+def check(con, backend):
+    """The daily check, run by the job worker between jobs."""
+    ok, message, data = False, "The check gave no result.", None
+    try:
+        for event in backend.run_action("catalogue_check", {}):
+            if event.get("type") == "result":
+                ok, message = event.get("ok") is True, str(event.get("message", ""))
+                data = event.get("data")
+    except Exception as e:  # a failed check must not stop the worker
+        log.exception("the catalogue check crashed")
+        ok, message = False, f"The check failed: {e}"
+    save(con, ok, message, data)
+
+
+def _version_key(text):
+    found = _VERSION.match(str(text or ""))
+    return tuple(int(x) for x in found.groups()) if found else None
+
+
+def entries(con, modules):
+    """The popup's list: each catalogue module with what can be done with it.
+
+    action: "add" (not here), "update" (a newer version), None (here, or it
+    can't be installed: then why says so). modules: the back end's list."""
+    status = load(con) or {}
+    here = {m["name"]: m for m in modules}
+    adding = {json.loads(j["params"]).get("module") for j in jobs.waiting(con, "catalogue_fetch")}
+    out = []
+    for entry in status.get("modules", []):
+        item, mine = dict(entry), here.get(entry["name"])
+        item["installed"] = mine["version"] if mine else ""
+        item["action"], item["why"] = None, ""
+        if entry["name"] in adding:
+            item["why"] = "Adding…"
+        elif mine is not None and not mine.get("uploaded"):
+            item["why"] = "Built in"
+        elif not entry["installable"]:
+            item["why"] = f"Needs core {entry['core']} or newer"
+        elif mine is None:
+            item["action"] = "add"
+        elif (_version_key(entry["version"]) or ()) > (_version_key(mine["version"]) or ()):
+            item["action"] = "update"
+        else:
+            item["why"] = "Added"
+        out.append(item)
+    return out
+
+
+def can_add(con, modules, name):
+    """True if the last check lists the module and it can be added or updated now."""
+    return any(e["name"] == name and e["action"] for e in entries(con, modules))

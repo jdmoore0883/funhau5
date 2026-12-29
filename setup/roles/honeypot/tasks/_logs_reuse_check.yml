@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Before a create that carries on in a kept log folder (T-079): the folder
+# must be there, kept (not live), and its module's. Checked before anything
+# is made; _logs.yml makes it live again at the end.
+# In: honeypot_logs_reuse, honeypot_module. Out: hp_logs_old_owner.
+
+- name: "Read the kept folder's owner file ({{ honeypot_logs_reuse }})"
+  ansible.builtin.slurp:
+    src: "{{ honeypot_logs_dir }}/{{ honeypot_logs_reuse }}/owner.json"
+  register: hp_reuse_raw
+  failed_when: false
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_logs_old_owner: "{{ (hp_reuse_raw.content | b64decode | from_json) if hp_reuse_raw.content is defined else {} }}"
+
+- name: Stop if it can't be carried on in
+  ansible.builtin.fail:
+    msg: >-
+      The log folder {{ honeypot_logs_reuse }} can't be carried on in: it must be there,
+      kept (its honeypot deleted) and of {{ honeypot_module }}.
+  when: >-
+    hp_logs_old_owner.state | default('') != 'kept'
+    or hp_logs_old_owner.module | default('') != honeypot_module
+    or hp_logs_old_owner.project | default('') | string is not match('^[0-9]{1,12}$')

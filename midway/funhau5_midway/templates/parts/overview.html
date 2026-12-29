@@ -1,0 +1,90 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The front page's figures. Polls itself every 5 seconds. #}
+{%- from "parts/actions.html" import honeypot_actions with context %}
+<div class="overview" hx-get="{{ url_for('main.overview_part', activity=window) }}" hx-trigger="every 5s" hx-swap="outerHTML">
+  {%- if error %}
+  <p class="alert" role="alert">{{ error }}</p>
+  {%- endif %}
+  {%- set host = data.host %}
+  <div class="host-strip panel" aria-label="Hardware host">
+    <div class="host-strip">
+    {%- if host %}
+    <div class="tile">
+      <div class="tile-label">Hardware host</div>
+      <div class="tile-value"><a href="{{ url_for('main.host_page') }}">{{ host.name }}</a>{% if backgate and backgate.open %} <a class="alert-mark" href="{{ url_for('main.host_page', _anchor='backgate') }}" title="Back gate open: close it on the host's page once the setup is done." aria-label="The host needs attention: the back gate is open">!</a>{% endif %}</div>
+      <div class="sub">{{ host.state }}</div>
+    </div>
+    <div class="tile"><div class="tile-label">CPU</div><div class="tile-value num">{{ host.cpu | percent }}</div></div>
+    <div class="tile"><div class="tile-label">RAM</div><div class="tile-value num">{{ memory(host.mem_used, host.mem_total) }}</div></div>
+    <div class="tile"><div class="tile-label">Uptime</div><div class="tile-value num">{{ host.uptime | duration }}</div></div>
+    {%- set led = data.ledger or {} %}
+    {%- for s in host.storages %}
+    {%- set a = (led.storages or []) | selectattr('name', 'equalto', s.name) | first %}
+    <div class="tile">
+      <div class="tile-label">{{ s.function }}</div>
+      {#- Allotted of the total (the storage ledger, T-075); in use of the
+          total where it isn't one of Funhau5's. #}
+      {%- if a and a.role != 'other' %}
+      <div class="tile-value num" title="Allotted; {{ ([a.available, 0] | max) | nbytes }} left to allot">{{ allotted(a.allotted, s.total) }}</div>
+      {%- else %}
+      <div class="tile-value num" title="In use">{{ size(s.used, s.total) }}</div>
+      {%- endif %}
+      <div class="sub" title="Proxmox lets it hold: {{ s.content or 'not known' }}">{{ s.name }}{% if s.state != 'available' %} · {{ s.state }}{% endif %}</div>
+      {%- if data.logs_disk and data.logs_disk.storage == s.name %}
+      {%- if led.logs %}
+      <div class="tile-part"><span class="tile-label">Log disk</span> <span class="num" title="Allotted; {{ ([led.logs.available, 0] | max) | nbytes }} left to allot">{{ allotted(led.logs.allotted, data.logs_disk.total) }}</span></div>
+      {%- else %}
+      <div class="tile-part"><span class="tile-label">Log disk</span> <span class="num" title="In use">{{ size(data.logs_disk.used, data.logs_disk.total) }}</span></div>
+      {%- endif %}
+      {%- endif %}
+    </div>
+    {%- endfor %}
+    {%- else %}
+    <div class="tile">
+      <div class="tile-label">Hardware host</div>
+      <div class="muted">{{ data.host_error or "No figures." }}</div>
+    </div>
+    {%- endif %}
+    {%- if data.logs_disk and data.logs_disk.storage not in (host.storages | map(attribute='name') | list if host else []) %}
+    <div class="tile">
+      <div class="tile-label">Log disk</div>
+      <div class="tile-value num">{{ size(data.logs_disk.used, data.logs_disk.total) }}</div>
+    </div>
+    {%- endif %}
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Honeypot</th><th>State</th><th>CPU</th><th>RAM</th><th>Uptime</th><th>Exposed ports</th><th>Activity ({{ windows[window][1] }})</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {%- for row in data.rows %}
+        {%- set installed = row.installed if row.installed is defined else row.state != 'not installed' %}
+        <tr>
+          <td><div class="name"><a href="{{ row.url }}">{{ row.name }}</a>{% if row.attention %} <a class="alert-mark" href="{{ row.url }}" title="{{ row.attention | map(attribute='what') | join(' ') }}" aria-label="{{ row.name }} needs attention">!</a>{% endif %}</div><div class="sub">{{ row.role }}{% if row.check and row.check.version %} · {{ row.check.version }}{% endif %}{% if row.check and row.check.addresses.wan2 %}<br>WAN 2 (honeypots): <span class="ip-wan2">{{ row.check.addresses.wan2 }}</span>{% endif %}{% if row.check and row.check.addresses.wan1 %}<br>WAN 1 (management): <span class="ip-wan1">{{ row.check.addresses.wan1 }}</span>{% endif %}{% if row.kind == 'honeypot' and row.installed and row.segment %}<br>{{ row.segment }}{% endif %}</div></td>
+          <td>
+            <span class="pill pill-{{ row.state | replace(' ', '-') }}">{{ row.state }}</span>
+            {%- if row.job %}<div class="sub"><a href="{{ url_for('main.job_detail', job_id=row.job.id) }}">{{ row.job.kind | replace('honeypot_create', 'install') | replace('honeypot_', '') | replace('module_', '') }} {{ 'running' if row.job.state == 'running' else 'waiting' }}</a></div>{% endif %}
+          </td>
+          <td class="num">{{ row.cpu | percent }}</td>
+          <td class="num">{{ memory(row.mem_used, row.mem_total) }}</td>
+          <td class="num">{{ row.uptime | duration }}</td>
+          <td class="num">{% if row.ports %}<ul class="lines">{% for p in row.ports %}<li>{{ p }}</li>{% endfor %}</ul>{% elif installed %}<span class="muted">n/a</span>{% else %}–{% endif %}</td>
+          <td>{% if row.activity is not none %}{{ row.activity }}{% elif installed %}<span class="muted">n/a</span>{% else %}–{% endif %}</td>
+          <td>
+            {%- if row.kind == 'core' %}<span class="muted">core</span>
+            {%- else %}
+            {{ honeypot_actions(row, data) }}
+            {%- endif %}
+          </td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- if data.slots_text %}
+  <p class="sub slots">{{ data.slots_text }}{% if data.slots_full %}: none left, so no honeypot can be installed until one is deleted{% endif %}.</p>
+  {%- endif %}
+</div>

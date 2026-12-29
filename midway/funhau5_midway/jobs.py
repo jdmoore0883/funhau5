@@ -35,8 +35,10 @@ JOB_PARAMS = {
 # A release tag (updates.py, T-083).
 RELEASE_TAG = (
     r"^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})"
-    r"(-(dev|alpha|beta)\.([1-9][0-9]{0,5}))?$"
+    r"(-(dev|alpha|beta)(\.([1-9][0-9]{0,5}))?)?$"
 )
+# A commit: what a dev install updates to (the dev channel has no tags, T-099).
+COMMIT = r"^[0-9a-f]{40}$"
 _SEGMENT = re.compile(r"^HP(0[1-9]|[1-9][0-9])$")
 _FOLDER = re.compile(r"^(?:hp[0-9]{2}|dns)-[0-9]{1,12}$")
 _DAYS = range(1, 1826)
@@ -104,8 +106,9 @@ JOB_CHECKS = {
         "position": range(1, 10),
         "total": range(1, 10),
     },
-    # Install a newer release (updates.py); the runner checks it is newer.
-    "update_apply": {"tag": re.compile(RELEASE_TAG)},
+    # Install a newer release, or on dev a newer commit (updates.py); the
+    # runner checks it is newer.
+    "update_apply": {"to": re.compile(f"{RELEASE_TAG}|{COMMIT}")},
     # One module from the catalogue, added ready to install.
     "catalogue_fetch": {"module": re.compile(r"^honeypot_[a-z0-9_]{1,40}$")},
 }

@@ -1,12 +1,14 @@
 # Changelog
 
 Every release of The Funhau5, newest first. Versions follow
-[Semantic Versioning](https://semver.org/); `-dev.N` builds come from the
-`dev` channel and can change anything.
+[Semantic Versioning](https://semver.org/). The `dev` channel has no
+numbered releases: it's always the latest push to the `dev` branch
+(`0.1.0-dev`, shown with its commit, such as `0.1.0-dev+9dd7c62`), and can
+change anything.
 
-## 0.1.0-dev.1
+## 0.1.0-dev
 
-The first build on the `dev` channel. Expect rough edges.
+The first builds on the `dev` channel. Expect rough edges.
 
 ### Added
 
@@ -16,7 +18,7 @@ The first build on the `dev` channel. Expect rough edges.
   Midway.
 - **The Midway**, the web dashboard: follows the setup, builds, starts, stops
   and resets honeypots, shows their logs, and applies updates from the `dev`
-  channel. Its front page shows WAN 1's and WAN 2's addresses and MAC
+  branch (each new push, shown with its commit). Its front page shows WAN 1's and WAN 2's addresses and MAC
   addresses, for your router's reservations. Each WAN's MAC can be changed
   from the gatekeeper's or the firewall's page; a WAN 1 change you don't
   confirm within 10 minutes undoes itself.

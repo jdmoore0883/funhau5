@@ -3,6 +3,7 @@
 """Midway, the Funhau5 web UI (Flask)."""
 
 import logging
+import re
 import secrets
 from pathlib import Path
 
@@ -16,6 +17,18 @@ from .backend import make_backend
 __version__ = "0.1.0.dev0"
 
 log = logging.getLogger("funhau5")
+_VERSION = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")
+
+
+def installed_version(path):
+    """The installed release (the version file), or this package's version."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(65).strip()
+    except OSError:
+        return __version__
+    return text if _VERSION.match(text) else __version__
+
 
 CSP = "; ".join(
     [
@@ -80,7 +93,7 @@ def create_app(overrides=None):
             "user": g.get("user"),
             "csrf": g.get("csrf"),
             "theme": views.current_theme(),
-            "version": __version__,
+            "version": installed_version(settings["VERSION_FILE"]),
             "source_url": settings["SOURCE_URL"],
             "path": request.path,
             "css_stamp": css_stamp,

@@ -17,7 +17,7 @@ modules:
   - name: honeypot_iperf
     title: iperf speed test
     version: 0.1.0
-    core: 0.1.0-dev.1
+    core: 0.1.0-dev
     folder: honeypot_iperf
     summary: >-
       A speed test server left open (iperf 2 and iperf3). Logs each test:

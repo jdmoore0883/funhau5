@@ -25,8 +25,9 @@ this is the full list for this build.
 
 ## Releases
 
-- **Releases aren't signed yet.** The one-liner is pinned to a tag, and
-  updates come from this repo's tags.
+- **Builds aren't signed yet.** On the `dev` channel the one-liner and the
+  updates follow the `dev` branch's newest commit; alpha, beta and main will
+  be pinned to this repo's tags.
 
 Found one that isn't here? [Open an issue](../../../issues), without your
 public IPs, logs, passwords or hashes.

@@ -99,14 +99,19 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-readonly STAGE1_VERSION="0.1.0-dev.1"
-# What the VM fetches: this release's tag in the public repo (T-083).
-readonly STAGE1_RELEASE="v$STAGE1_VERSION"
+readonly STAGE1_VERSION="0.1.0-dev"
 readonly CHANNEL="dev"
+# What this install fetches (T-083): this release's tag in the public repo;
+# on dev, which has no tags (T-099), the dev branch's newest commit, asked
+# for once at the start (release_ref) so the host's tools and the VM's
+# checkout are the same build.
+readonly STAGE1_RELEASE="v$STAGE1_VERSION"
 readonly REPO_URL="https://github.com/jdmoore0883/funhau5.git"
-# The host's own tools (rigging/ in the repo, T-096), fetched from this
-# release's tag at the start, before any change, and kept in $WORKDIR/rigging.
-readonly RIGGING_URL="https://raw.githubusercontent.com/jdmoore0883/funhau5/$STAGE1_RELEASE/rigging"
+readonly BRANCH_API="https://api.github.com/repos/jdmoore0883/funhau5/commits/$CHANNEL"
+# The host's own tools (rigging/ in the repo, T-096), fetched from that
+# release at the start, before any change, and kept in $WORKDIR/rigging.
+readonly RAW_URL="https://raw.githubusercontent.com/jdmoore0883/funhau5"
+RELEASE_REF="" # the tag or commit fetched, from release_ref
 readonly RIGGING_FILES=(funhau5-backgate funhau5-backgate-watch.service funhau5-backgate-watch.timer
   funhau5-ringmaster-sync funhau5-ringmaster-sync.service funhau5-ringmaster-sync.timer
   funhau5-standby-route funhau5-standby-route.service funhau5-standby-route.timer
@@ -714,24 +719,46 @@ confirm_destroy() {
 
 # ---------------------------------------------------------------- the host's tools (rigging)
 
-# rigging/ from this release's tag (or FUNHAU5_HOST_SRC), all files or none,
+# What this run fetches, in RELEASE_REF: the release tag, or on dev the dev
+# branch's newest commit, asked GitHub for once (the background unit is
+# given the same one, in FUNHAU5_STAGE1_COMMIT).
+release_ref() {
+  [[ -z $RELEASE_REF ]] || return 0
+  if [[ $CHANNEL != dev ]]; then
+    RELEASE_REF=$STAGE1_RELEASE
+    return 0
+  fi
+  if [[ -n ${FUNHAU5_STAGE1_COMMIT:-} ]]; then
+    RELEASE_REF=$FUNHAU5_STAGE1_COMMIT
+  else
+    log "Asking GitHub for the dev branch's newest commit ..."
+    RELEASE_REF=$(curl -fsSL --retry 3 -H "Accept: application/vnd.github.sha" "$BRANCH_API" 2>>"$LOG") || RELEASE_REF=""
+  fi
+  [[ $RELEASE_REF =~ ^[0-9a-f]{40}$ ]] ||
+    die "Couldn't find the dev branch's newest commit on GitHub. Check the host's internet access and try again."
+  log "This is the dev build ${RELEASE_REF:0:7} (commit $RELEASE_REF)."
+}
+
+# rigging/ from this release (or FUNHAU5_HOST_SRC), all files or none,
 # into $RIG_DIR. A fresh install stops if that fails; a rerun keeps the copy
 # it has (what is installed) and says so.
 fetch_rigging() {
-  local tmp f src=${FUNHAU5_HOST_SRC:-}
+  local tmp f src=${FUNHAU5_HOST_SRC:-} url=""
   tmp="$WORKDIR/rigging.new"
   rm -rf "$tmp"
   install -d -m 0700 "$tmp"
   if [[ -n $src ]]; then
     log "Taking the host's tools from $src (FUNHAU5_HOST_SRC) ..."
   else
-    log "Fetching the host's tools ($RIGGING_URL) ..."
+    release_ref
+    url="$RAW_URL/$RELEASE_REF/rigging"
+    log "Fetching the host's tools ($url) ..."
   fi
   for f in "${RIGGING_FILES[@]}"; do
     if [[ -n $src ]]; then
       cp "$src/$f" "$tmp/$f" 2>>"$LOG" || break
     else
-      curl -fsSL --retry 3 -o "$tmp/$f" "$RIGGING_URL/$f" 2>>"$LOG" || break
+      curl -fsSL --retry 3 -o "$tmp/$f" "$url/$f" 2>>"$LOG" || break
     fi
     [[ -s $tmp/$f ]] || break
     f=""
@@ -746,7 +773,7 @@ fetch_rigging() {
   if [[ -d $RIG_DIR ]]; then
     log "WARNING: couldn't get $f; keeping the host's tools from the last run."
   else
-    die "Couldn't get the host's tools ($f from ${src:-$RIGGING_URL}). Check the host's internet access and try again."
+    die "Couldn't get the host's tools ($f from ${src:-$url}). Check the host's internet access and try again."
   fi
 }
 
@@ -1281,22 +1308,25 @@ remove_operator() {
 # the read-only token to another; the snippet holds both tokens too, so it is
 # readable by root only.
 write_snippet() {
-  local path source=${FUNHAU5_SOURCE:-github} fetch
+  local path source=${FUNHAU5_SOURCE:-github} fetch release
   enable_content snippets
   path=$(pvesm path "$(snippet_volid)")
   mkdir -p "${path%/*}"
   : >"$path"
   chmod 600 "$path"
   if [[ $source == push ]]; then
+    release=$CHANNEL
     fetch="until test -f $SRC_DIR/setup/bootstrap.sh; do sleep 10; done"
   else
-    fetch="test -d $SRC_DIR || { mkdir -p ${SRC_DIR%/*} && rm -rf $SRC_DIR.new && git -c advice.detachedHead=false clone --quiet --depth 1 --branch $STAGE1_RELEASE $REPO_URL $SRC_DIR.new && mv $SRC_DIR.new $SRC_DIR; }"
+    release_ref
+    release=$RELEASE_REF
+    fetch="test -d $SRC_DIR || { mkdir -p ${SRC_DIR%/*} && rm -rf $SRC_DIR.new && git init --quiet --initial-branch=funhau5 $SRC_DIR.new && git -C $SRC_DIR.new fetch --quiet --depth 1 $REPO_URL $release && git -C $SRC_DIR.new -c advice.detachedHead=false checkout --quiet FETCH_HEAD && mv $SRC_DIR.new $SRC_DIR; }"
   fi
   cat >>"$path" <<EOF
 #cloud-config
 # Funhau5 Rollout: guest agent (so Proxmox can show the address), SSH
 # password logins, the main server's Proxmox API access, and the bootstrap
-# that fetches Funhau5 $STAGE1_RELEASE and sets the VM up as the main server.
+# that fetches Funhau5 ($release) and sets the VM up as the main server.
 # Holds a secret: keep this file root-only.
 ssh_pwauth: true
 write_files:
@@ -1309,13 +1339,13 @@ write_files:
     owner: root:root
     permissions: "0600"
     content: |
-      {"operator": "$VM_USER", "channel": "$CHANNEL", "release": "$STAGE1_RELEASE", "source": "$source"}
+      {"operator": "$VM_USER", "channel": "$CHANNEL", "release": "$release", "source": "$source"}
   - path: /etc/systemd/system/$BOOTSTRAP_UNIT.service
     permissions: "0644"
     content: |
       # Funhau5 (Rollout): fetch Funhau5 and set this VM up as the main server.
       [Unit]
-      Description=Funhau5 bootstrap (fetch $STAGE1_RELEASE, set up the Midway, queue the rest)
+      Description=Funhau5 bootstrap (fetch $release, set up the Midway, queue the rest)
       Wants=network-online.target
       After=network-online.target cloud-final.service
       ConditionPathExists=!/var/lib/funhau5/setup/queue.json
@@ -1366,7 +1396,7 @@ runcmd:
   - [systemctl, enable, $BOOTSTRAP_UNIT.service]
   - [systemctl, start, --no-block, $BOOTSTRAP_UNIT.service]
 EOF
-  log "Saved the cloud-init file (guest agent, SSH password logins, API access, the bootstrap of $STAGE1_RELEASE from $source) as $(snippet_volid), root-only."
+  log "Saved the cloud-init file (guest agent, SSH password logins, API access, the bootstrap of $release from $source) as $(snippet_volid), root-only."
 }
 
 create_vm() {
@@ -1597,6 +1627,11 @@ start_work() { # build or reset
   for key in FUNHAU5_SOURCE FUNHAU5_ALLOW_DESTROY; do
     [[ -z ${!key:-} ]] || envs+=(--setenv="$key=${!key}")
   done
+  # The same build for the VM as for the host's tools (dev: one commit).
+  if [[ $CHANNEL == dev && ${FUNHAU5_SOURCE:-github} == github ]]; then
+    release_ref
+    envs+=(--setenv=FUNHAU5_STAGE1_COMMIT="$RELEASE_REF")
+  fi
   systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
   since=$(date +%s)
   run systemd-run --unit="$UNIT" --collect --quiet --description="Funhau5 Rollout" \

@@ -8,6 +8,9 @@ release is a job (update_apply): the runner fetches it, switches the
 checkout and writes a setup queue of the sections its changes touch, which
 the worker then runs like any other (setup.py). Never while setup has
 sections still to run, and never to an older release (the runner checks).
+The dev channel has no release tags (T-099): there the check compares the
+checkout's commit with the dev branch's newest, and an update installs that
+commit.
 """
 
 import json
@@ -23,6 +26,7 @@ CHECK_EVERY = 24 * 3600
 RETRY_EVERY = 3600
 _KEY = "update_status"
 TAG = re.compile(jobs.RELEASE_TAG)
+COMMIT = re.compile(jobs.COMMIT)
 _NOTES = re.compile(r"^(https://github\.com/[A-Za-z0-9._/-]{1,200})?$")
 USER = "updates"
 
@@ -41,6 +45,17 @@ def _tag(value):
     return value if isinstance(value, str) and TAG.match(value) else ""
 
 
+def _commit(value):
+    return value if isinstance(value, str) and COMMIT.match(value) else ""
+
+
+def target(status):
+    """What the update button installs: the newer release, or on dev the newer commit."""
+    if not status or not status.get("newer"):
+        return ""
+    return status.get("latest_commit") or status.get("latest") or ""
+
+
 def save(con, ok, message, data):
     """Keep one check's result; a failed check keeps the last good answer."""
     before = load(con) or {}
@@ -53,13 +68,18 @@ def save(con, ok, message, data):
         "newer": before.get("newer", False),
         "notes": before.get("notes", ""),
         "channel": before.get("channel", ""),
+        "commit": before.get("commit", ""),
+        "latest_commit": before.get("latest_commit", ""),
     }
     if ok and isinstance(data, dict):
         notes = data.get("notes")
+        latest, latest_commit = _tag(data.get("latest")), _commit(data.get("latest_commit"))
         status.update(
             current=_tag(data.get("current")),
-            latest=_tag(data.get("latest")),
-            newer=data.get("newer") is True and bool(_tag(data.get("latest"))),
+            latest=latest,
+            commit=_commit(data.get("commit")),
+            latest_commit=latest_commit,
+            newer=data.get("newer") is True and bool(latest or latest_commit),
             notes=notes if isinstance(notes, str) and _NOTES.match(notes) else "",
             channel=str(data.get("channel", ""))[:10],
         )
@@ -69,9 +89,12 @@ def save(con, ok, message, data):
 def applied(con, ok, message, data):
     """An update job has ended: the release it installed is the current one."""
     status = load(con) or {}
-    if ok and isinstance(data, dict) and _tag(data.get("to")):
-        status.update(current=data["to"])
-        status["newer"] = bool(status.get("latest")) and status["latest"] != data["to"]
+    to = data.get("to") if ok and isinstance(data, dict) else None
+    if _commit(to):
+        status.update(commit=to, newer=False)
+    elif _tag(to):
+        status.update(current=to)
+        status["newer"] = bool(status.get("latest")) and status["latest"] != to
     status["applied"] = str(message)[:300]
     db.set_setting(con, _KEY, json.dumps(status))
 

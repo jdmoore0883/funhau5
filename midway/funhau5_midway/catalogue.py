@@ -22,7 +22,7 @@ RETRY_EVERY = 3600
 _KEY = "catalogue_status"
 _NAME = re.compile(r"^honeypot_[a-z0-9_]{1,40}$")
 _VERSION = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")
-_CORE = re.compile(r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(dev|alpha|beta)\.[0-9]{1,6})?$")
+_CORE = re.compile(r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(dev|alpha|beta)(\.[0-9]{1,6})?)?$")
 MAX_MODULES = 200
 
 

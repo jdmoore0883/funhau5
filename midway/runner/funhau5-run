@@ -188,17 +188,21 @@ Actions:
                    again. Writes Funhau5's part of this VM's Notes in
                    Proxmox. "data": section, rc, transient (worth trying
                    again later: the network or a far end didn't answer)
-  update_check     {}  the newest release tag on the install's channel
+  update_check     {}  the newest release tag on the install's channel, or
+                   on dev the dev branch's newest commit
                    (/etc/funhau5/install.json: the public repo, or with
                    source push the dev sync's bare repo on this VM);
                    "data": current, latest, newer, notes (the release
-                   notes' address on GitHub, or ""), channel
-  update_apply     {"tag": "v0.1.0-dev.2"}  a newer release on the install's
-                   channel installed: a shallow clone beside the checkout
-                   (the verify step comes with T-088), compared with it,
-                   swapped in; the sections its changes touch written to
-                   the setup queue, which the job worker runs. Never older,
-                   never while a section runs. "data": from, to, sections,
+                   notes' or the changes' address on GitHub, or ""),
+                   channel, commit and latest_commit (dev only, else "")
+  update_apply     {"to": "v0.1.0-alpha.2"}  a newer release on the
+                   install's channel installed, or on dev {"to": a commit}
+                   (40 hex digits) the dev branch's newest: a shallow fetch
+                   beside the checkout (the verify step comes with T-088),
+                   compared with it, swapped in; the sections its changes
+                   touch written to the setup queue, which the job worker
+                   runs. Never older (dev: never the same commit), never
+                   while a section runs. "data": from, to, sections,
                    changed (how many files)
   catalogue_check  {}  the honeypot catalogue (T-084): honeypots/catalogue.yml
                    on the channel's branch, fetched into
@@ -3241,7 +3245,9 @@ def urllib_quote(text):
 # release tags; a push install (a test main server) follows a bare repo on
 # the main server that the dev sync makes releases in. A release tag is
 # vMAJOR.MINOR.PATCH with the channel as a suffix, except on main
-# (v0.1.0-dev.1, v1.0.0); an install follows only its own channel's tags.
+# (v0.1.0-alpha.1, v1.0.0); an install follows only its own channel's tags.
+# The dev channel has no tags (T-099): a dev install follows the dev
+# branch's newest commit, and its setup/VERSION is 0.1.0-dev (no number).
 SRC_DIR = "/opt/funhau5/src"
 INSTALL_FILE = "/etc/funhau5/install.json"
 REPO_URL = "https://github.com/jdmoore0883/funhau5.git"
@@ -3252,9 +3258,13 @@ GIT_TIMEOUT = 600
 CHANNELS = ("dev", "alpha", "beta", "main")
 RELEASE_TAG = (
     r"v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})"
-    r"(?:-(dev|alpha|beta)\.([1-9][0-9]{0,5}))?"
+    r"(?:-(dev|alpha|beta)(?:\.([1-9][0-9]{0,5}))?)?"
 )
 _RELEASE_TAG = re.compile(RELEASE_TAG)
+DEV_CHANNEL = "dev"
+COMMIT = r"[0-9a-f]{40}"
+_COMMIT = re.compile(COMMIT)
+CHANGES_URL = "https://github.com/jdmoore0883/funhau5/compare/"
 # A pre-release comes before its release: dev, alpha, beta, then none.
 _RANK = {"dev": 0, "alpha": 1, "beta": 2, None: 3}
 # What a changed file in the checkout sets up again (the rest of a role's
@@ -3324,14 +3334,52 @@ def _current_release(src=None):
     return tag if release_key(tag) else None
 
 
+def _current_commit(src=None):
+    """The checkout's commit (40 hex digits), or None (no git checkout)."""
+    proc = _git("-C", src or SRC_DIR, "rev-parse", "--verify", "-q", "HEAD^{commit}", timeout=60)
+    commit = proc.stdout.strip()
+    return commit if proc.returncode == 0 and _COMMIT.fullmatch(commit) else None
+
+
 def _update_remote(install):
     return REPO_URL if install["source"] == "github" else PUSH_REMOTE
+
+
+def _dev_check(install, current):
+    """update_check on the dev channel: the dev branch's newest commit."""
+    commit = _current_commit()
+    progress(1, 1, "Asking for the dev branch's newest commit")
+    proc = _git("ls-remote", "--heads", _update_remote(install), DEV_CHANNEL, timeout=120)
+    if proc.returncode != 0:
+        why = _git_why(proc)
+        return False, f"The dev branch couldn't be read: {why}", {"transient": True}
+    latest = ""
+    for line in proc.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/heads/{DEV_CHANNEL}" and _COMMIT.fullmatch(sha):
+            latest = sha
+    newer = bool(latest) and latest != commit
+    notes = ""
+    if newer and install["source"] == "github":
+        notes = f"{CHANGES_URL}{commit}...{latest}" if commit else f"{CHANGES_URL}{latest}"
+    data = {"current": current or "", "latest": "", "newer": newer, "notes": notes}
+    data.update(channel=DEV_CHANNEL, commit=commit or "", latest_commit=latest)
+    this = f"{(current or 'v?')[1:]} ({commit[:7]})" if commit else (current or "v?")[1:]
+    if not latest:
+        message = "The dev branch has no commits yet."
+    elif newer:
+        message = f"A newer dev build is available: {latest[:7]} (this is {this})."
+    else:
+        message = f"Up to date: {this}, the dev branch's newest."
+    return True, message, data
 
 
 def action_update_check(_data):
     """The newest release on the install's channel, and whether it's newer."""
     install = _install_settings()
     channel, current = install["channel"], _current_release()
+    if channel == DEV_CHANNEL:
+        return _dev_check(install, current)
     progress(1, 1, f"Asking for the {channel} channel's releases")
     proc = _git("ls-remote", "--tags", "--refs", _update_remote(install), timeout=120)
     if proc.returncode != 0:
@@ -3347,7 +3395,7 @@ def action_update_check(_data):
     newer = bool(latest) and current is not None and release_key(latest) > release_key(current)
     notes = RELEASE_NOTES + latest if latest and install["source"] == "github" else ""
     data = {"current": current or "", "latest": latest, "newer": newer, "notes": notes}
-    data["channel"] = channel
+    data.update(channel=channel, commit="", latest_commit="")
     if current is None:
         message = "This install's release isn't known (no setup/VERSION in its checkout)."
     elif newer:
@@ -3359,62 +3407,94 @@ def action_update_check(_data):
     return True, message, data
 
 
+def _fetch_into(remote, ref, folder):
+    """A shallow fetch of one tag or commit into a new checkout (detached)."""
+    for args in (
+        ("init", "--quiet", "--initial-branch=funhau5", folder),
+        ("-C", folder, "fetch", "--quiet", "--depth", "1", "--", remote, ref),
+        ("-C", folder, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"),
+    ):
+        proc = _git(*args)
+        if proc.returncode != 0:
+            return proc
+    return proc
+
+
+def _update_target(target, install, current):
+    """(what to call it, the error refusing it or None) for update_apply."""
+    channel = install["channel"]
+    if _COMMIT.fullmatch(target):
+        if channel != DEV_CHANNEL:
+            return target, f"A commit is only for the dev channel (this is {channel})."
+        if target == _current_commit():
+            return target, f"This is already the dev build {target[:7]}."
+        return f"the dev build {target[:7]}", None
+    if channel == DEV_CHANNEL or release_channel(target) != channel:
+        return target, f"{target} is not on this install's channel ({channel})."
+    if current is None:
+        return target, "This install's release isn't known (no setup/VERSION)."
+    if release_key(target) <= release_key(current):
+        return target, f"{target} is not newer than {current}: no downgrades."
+    return target[1:], None
+
+
 def action_update_apply(data):
-    """Install a newer release: fetch, verify, switch, queue what it changes."""
-    tag = data["tag"]
+    """Install a newer release (dev: a newer commit): fetch, verify, switch, queue."""
+    target = data["to"]
     install = _install_settings()
     current = _current_release()
-    if release_channel(tag) != install["channel"]:
-        return False, f"{tag} is not on this install's channel ({install['channel']}).", None
-    if current is None:
-        return False, "This install's release isn't known (no setup/VERSION).", None
-    if release_key(tag) <= release_key(current):
-        return False, f"{tag} is not newer than {current}: no downgrades.", None
+    name, refused = _update_target(target, install, current)
+    if refused:
+        return False, refused, None
     if _setup_running():
         return False, "A setup section is running: update once it has ended.", None
+    dev = install["channel"] == DEV_CHANNEL
+    was = _current_commit() if dev else None
     steps, new, old = 5, SRC_DIR + ".new", SRC_DIR + ".old"
     shutil.rmtree(new, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)
-    progress(1, steps, f"Fetching {tag}")
-    proc = _git(
-        "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1",
-        "--branch", tag, "--", _update_remote(install), new,
-    )  # fmt: skip
+    progress(1, steps, f"Fetching {name}")
+    proc = _fetch_into(_update_remote(install), target, new)
     if proc.returncode != 0:
         shutil.rmtree(new, ignore_errors=True)
-        return False, f"{tag} couldn't be fetched: {_git_why(proc)}", {"transient": True}
+        return False, f"{name} couldn't be fetched: {_git_why(proc)}", {"transient": True}
     try:
-        if _current_release(new) != tag:
-            raise UpdateRefused(f"its setup/VERSION doesn't say {tag[1:]}")
+        version = _current_release(new)
+        if dev and release_channel(version or "") != DEV_CHANNEL:
+            raise UpdateRefused("its setup/VERSION isn't a dev version")
+        if not dev and version != target:
+            raise UpdateRefused(f"its setup/VERSION doesn't say {target[1:]}")
         progress(2, steps, "Checking it")
-        _update_verify(new, tag)
+        _update_verify(new, target)
         progress(3, steps, f"Comparing it with {current}")
         changed = tree_changes(SRC_DIR, new)
         sections = sections_for(changed, os.path.join(new, "setup", "site.yml"))
     except (UpdateRefused, OSError, ValueError) as e:
         shutil.rmtree(new, ignore_errors=True)
-        return False, f"{tag} was not installed: {e}", None
-    progress(4, steps, f"Switching to {tag}")
+        return False, f"{name} was not installed: {e}", None
+    progress(4, steps, f"Switching to {name}")
     if os.path.isdir(SRC_DIR):
         os.rename(SRC_DIR, old)
     os.rename(new, SRC_DIR)
     shutil.rmtree(old, ignore_errors=True)
-    install["release"] = tag
+    install["release"] = target
     mode = stat.S_IMODE(os.stat(INSTALL_FILE).st_mode)
     _write_file(INSTALL_FILE, json.dumps(install) + "\n", mode=mode)
-    _write_file(VERSION_FILE, tag[1:] + "\n")
+    shown = f"{version[1:]}+{target[:7]}" if dev else target[1:]
+    _write_file(VERSION_FILE, shown + "\n")
     progress(5, steps, "Queueing what it changes")
-    log_line(f"update: {current} to {tag}, {len(changed)} files changed: {', '.join(sections)}")
-    result = {"from": current, "to": tag, "sections": sections, "changed": len(changed)}
+    since = f"{current} ({was[:7]})" if was else current
+    log_line(f"update: {since} to {shown}, {len(changed)} files changed: {', '.join(sections)}")
+    result = {"from": current or "", "to": target, "sections": sections, "changed": len(changed)}
     if not sections:
-        return True, f"Updated to {tag[1:]}; nothing needs setting up again.", result
+        return True, f"Updated to {shown}; nothing needs setting up again.", result
     os.makedirs(SETUP_DIR, mode=0o755, exist_ok=True)
-    queue = {"id": f"{tag[1:]}-update-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"}
+    queue = {"id": f"{shown}-update-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"}
     queue["sections"] = sections
     _write_file(os.path.join(SETUP_DIR, "queue.json"), json.dumps(queue) + "\n")
-    _setup_notes(f"**Funhau5** is updating to {tag[1:]}: {', '.join(sections)}.")
+    _setup_notes(f"**Funhau5** is updating to {shown}: {', '.join(sections)}.")
     what = ", ".join(sections)
-    return True, f"Updated to {tag[1:]}; setting up again: {what}.", result
+    return True, f"Updated to {shown}; setting up again: {what}.", result
 
 
 def _update_verify(folder, tag):
@@ -3600,7 +3680,7 @@ def catalogue_modules(text):
         if not MODULE_VERSION.fullmatch(version):
             raise RuntimeError(f"{name}'s version isn't MAJOR.MINOR.PATCH")
         if not release_key("v" + core):
-            raise RuntimeError(f"{name}'s core isn't a release (0.1.0-dev.1)")
+            raise RuntimeError(f"{name}'s core isn't a release (0.1.0-dev, 0.1.0-alpha.1)")
         folder = entry.get("folder")
         if not isinstance(folder, str) or not HoneypotModule.PATTERN.fullmatch(folder):
             raise RuntimeError(f"{name}'s folder isn't a module's folder name")
@@ -3797,7 +3877,7 @@ ACTIONS = {
     "catalogue_check": ({}, action_catalogue_check),
     "catalogue_fetch": ({"module": HoneypotModule()}, action_catalogue_fetch),
     "update_apply": (
-        {"tag": Text(RELEASE_TAG, "a release tag (v0.1.0-dev.1)")},
+        {"to": Text(f"(?:{RELEASE_TAG}|{COMMIT})", "a release tag (v0.1.0-alpha.1) or a commit")},
         action_update_apply,
     ),
 }

@@ -478,16 +478,15 @@ def update_check():
 
 @bp.route("/setup/update/apply", methods=["POST"])
 def update_apply():
-    """Install the newer release the last check found (only that one)."""
+    """Install the newer release (dev: the newer commit) the last check found, only that one."""
     con = g.db
-    status = updates.load(con) or {}
-    tag = request.form.get("tag", "")
-    if not status.get("newer") or tag != status.get("latest") or not updates.TAG.match(tag):
+    to = request.form.get("to", "")
+    if not to or to != updates.target(updates.load(con)):
         abort(409)
     if setup.busy(con) or updates.pending(con):
         abort(409)
-    job_id = jobs.enqueue(con, "update_apply", g.user, {"tag": tag})
-    log.info("update to %s asked for by %s (job %s)", tag, g.user, job_id)
+    job_id = jobs.enqueue(con, "update_apply", g.user, {"to": to})
+    log.info("update to %s asked for by %s (job %s)", to, g.user, job_id)
     return redirect(url_for("main.job_detail", job_id=job_id), code=303)
 
 

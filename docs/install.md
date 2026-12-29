@@ -26,7 +26,10 @@ keeps its own. Rollout's summary shows them. Once the setup is done, you
 
 Rollout is Funhau5's installer. On the Proxmox host's shell (the web UI's
 **Shell**, or SSH), as root, paste the install one-liner from the
-[README](../README.md#install). It's pinned to one release.
+[README](../README.md#install). On the `dev` channel it follows the `dev`
+branch: Rollout takes the branch's newest commit once, at the start, and the
+host's tools and the main server both come from that same commit. Alpha,
+beta and main will be pinned to one release.
 
 Rollout checks the host first (Proxmox version, CPU cores, RAM), then shows
 the fine print, "Ride at your own risk" (**I understand** or **Cancel**), then
@@ -54,7 +57,7 @@ After the screen, Rollout works on its own, as the systemd unit
 `funhau5-stage1`. Closing the window doesn't stop it, and running Rollout
 again follows it. It:
 
-- fetches the host's tools for this release (the back gate, the password
+- fetches the host's tools for this build (the back gate, the password
   sync, the standby route through the gatekeeper);
 - fetches the Debian cloud image (kept on the `local` storage for reuse);
 - adds the Proxmox API access Funhau5 uses (the `funhau5` pools, the users
@@ -164,7 +167,12 @@ goes.
 
 The Midway checks for a new build once a day, on the setup page (`/setup`),
 or when you pick **Check now**. Pick **Update to …**: it fetches the
-release and sets up again only what changed.
+build and sets up again only what changed.
+
+On the `dev` channel, a new build is any new commit on the `dev` branch.
+The setup page shows the version with its commit, such as
+`0.1.0-dev (9dd7c62)`, and links to what changed on GitHub; the footer shows
+the same build as `0.1.0-dev+9dd7c62`.
 
 ## Uninstalling
 

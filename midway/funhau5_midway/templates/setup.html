@@ -51,7 +51,7 @@
   <div class="section-head">
     <h2 class="heading">Updates</h2>
     <span class="muted">
-      {%- if update and update.current %}This is {{ update.current[1:] }}{% if update.channel %}, on the {{ update.channel }} channel{% endif %}.{% endif %}
+      {%- if update and update.current %}This is {{ update.current[1:] }}{% if update.commit %} ({{ update.commit[:7] }}){% endif %}{% if update.channel %}, on the {{ update.channel }} channel{% endif %}.{% endif %}
       {%- if update %} Checked {{ update.checked | clock }}: {{ update.message }}{% else %} Not checked yet.{% endif %}
     </span>
     <form method="post" action="{{ url_for('main.update_check') }}" class="push-right">
@@ -60,14 +60,16 @@
     </form>
   </div>
   {%- if update and update.newer %}
+  {%- set to_name = ('the dev build ' ~ update.latest_commit[:7]) if update.latest_commit else update.latest[1:] %}
   <p>
-    {{ update.latest[1:] }} is available.
-    {%- if update.notes %} <a href="{{ update.notes }}" rel="noopener noreferrer" target="_blank">Release notes</a>.{% endif %}
+    {%- if update.latest_commit %}A newer dev build is available: {{ update.latest_commit[:7] }}.
+    {%- else %}{{ update.latest[1:] }} is available.{% endif %}
+    {%- if update.notes %} <a href="{{ update.notes }}" rel="noopener noreferrer" target="_blank">{{ 'What changed' if update.latest_commit else 'Release notes' }}</a>.{% endif %}
   </p>
   <form method="post" action="{{ url_for('main.update_apply') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
-    <input type="hidden" name="tag" value="{{ update.latest }}">
-    <button class="button" type="submit"{% if busy or updating %} disabled{% endif %}>Update to {{ update.latest[1:] }}</button>
+    <input type="hidden" name="to" value="{{ update.latest_commit or update.latest }}">
+    <button class="button" type="submit"{% if busy or updating %} disabled{% endif %}>Update to {{ to_name }}</button>
     {%- if updating %} <span class="muted">Updating…</span>
     {%- elif busy %} <span class="muted">Once setup has finished.</span>{% endif %}
   </form>
@@ -76,8 +78,8 @@
   <p class="muted">Last update: {{ update.applied }}</p>
   {%- endif %}
   <p class="muted">
-    An update fetches the release, switches to it and sets up again only the sections its changes touch,
-    shown above as they run. Checked once a day.
+    An update fetches the release (on the dev channel: the dev branch's newest commit), switches to it and sets
+    up again only the sections its changes touch, shown above as they run. Checked once a day.
   </p>
 </section>
 {% endblock %}

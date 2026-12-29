@@ -6,7 +6,8 @@
 ---
 
 > [!WARNING]
-> **You're on the `dev` channel: the first, roughest build.** Things will
+> **You're on the `dev` channel: the first, roughest build.** It's always
+> the latest push to the `dev` branch, like a nightly build, and things will
 > break. There's no promised upgrade path from one dev build to the next, and
 > a reinstall may be needed. Use a dedicated host you're happy to wipe. Not
 > for production. Looking for something steadier? See
@@ -189,7 +190,7 @@ Check you've got [what to bring to the fair](#what-to-bring-to-the-fair).
 On the Proxmox host's shell, as root:
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/jdmoore0883/funhau5/v0.1.0-dev.1/rollout.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/jdmoore0883/funhau5/dev/rollout.sh)"
 ```
 
 Rollout shows one settings screen, with defaults that suit most hosts: where
@@ -233,14 +234,15 @@ the Proxmox host: that's `root`, with the host's own password.
 ### Updating and uninstalling
 
 - **Updates:** the Midway checks the `dev` channel once a day and
-  offers each new build on its setup page (`/setup`). Pick **Update to …**:
-  it sets up again only what the update changed.
+  offers each new build on its setup page (`/setup`); on `dev`, that's each
+  new push to the `dev` branch. Pick **Update to …**: it sets up again only
+  what the update changed.
 - **Uninstall:** on the Proxmox host's shell, as root. It removes everything
   Funhau5 created on the host: its guests, bridges, backups, logins and
   files. Downloaded images and host settings stay.
 
   ```sh
-  bash -c "$(curl -fsSL https://raw.githubusercontent.com/jdmoore0883/funhau5/v0.1.0-dev.1/rollout.sh)" rollout --uninstall
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/jdmoore0883/funhau5/dev/rollout.sh)" rollout --uninstall
   ```
 
 ### Known limitations

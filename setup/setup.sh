@@ -56,13 +56,16 @@ die() {
   exit "${2:-1}"
 }
 
-# The release: setup/VERSION, plus the dev sync's mark when the files were
-# pushed rather than checked out (semantic versioning's build metadata).
+# The release: setup/VERSION, plus as semantic versioning's build metadata
+# the dev sync's mark when the files were pushed rather than checked out, or
+# on dev (no release tags, T-099) the checkout's commit.
 release() {
-  local version
+  local version commit
   version=$(tr -d '[:space:]' <"$HERE/VERSION")
   if [[ -f $HERE/../.pushed ]]; then
     version+="+$(tr -d '[:space:]' <"$HERE/../.pushed")"
+  elif [[ $version == *-dev ]] && commit=$(git -C "$HERE/.." rev-parse --short=7 HEAD 2>/dev/null); then
+    version+="+$commit"
   fi
   printf '%s' "$version"
 }

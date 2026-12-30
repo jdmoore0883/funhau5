@@ -161,7 +161,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     if (typeof Dygraph === "undefined") {
       for (const el of document.querySelectorAll(".chart")) {
-        message(el, "Charts need Debian's libjs-dygraphs (run Stage 2's tools section).");
+        message(el, "Charts need Debian's libjs-dygraphs (on the main server, run sudo funhau5-setup base).");
       }
       return;
     }

@@ -32,7 +32,9 @@
   {%- endif %}
   {%- if not gate.pending %}
   <div class="backgate-actions">
-    {%- if gate.open %}
+    {%- if gate.open and not gate.can_close %}
+    <p class="sub">It can be closed once the gatekeeper is running and WAN 1's ports are forwarded. The button appears here then.</p>
+    {%- elif gate.open %}
     {%- call prompt("Close the back gate", "Close the back gate?", url_for('main.backgate_ask'), "Close it", button_class="button") %}
     <input type="hidden" name="action" value="close">
     <p>Closing takes the back gate's addresses off your network: everything is then reached through WAN 1 only.</p>

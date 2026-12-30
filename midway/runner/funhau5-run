@@ -761,7 +761,7 @@ def action_gatekeeper_dns(data):
         ok, output = _module_call(module, "set_dns", {**module_input, "dns": dns}, WAN_TIMEOUT)
         if not ok:
             return False, output
-        progress(2, 2, "Keeping the setting for Stage 2")
+        progress(2, 2, "Keeping the setting for the next setup run")
         results = _module_results("set_dns", output)
         _write_private_json(GATEKEEPER_DNS_FILE, {"servers": servers})
     except RuntimeError as e:  # our own messages, no secrets in them
@@ -1913,7 +1913,7 @@ def action_password_change(data):
         return (
             True,
             f"The password is changed, but its hash is {kind}, which the firewalls can't "
-            "take; set it again with passwd once Stage 2 has run.",
+            "take; set it again with passwd once the setup is done.",
             {"wrong": False, "hash": kind},
         )
     return (
@@ -2887,7 +2887,7 @@ CREATE_INPUT = {
 # install's checkout, in a transient unit of its own, so it carries on if
 # this runner or the job worker stops (the midway section restarts the
 # worker). The unit leaves its exit code in a file when it ends.
-SETUP_SECTIONS = ("base", "midway", "tools", "firewall", "resolver", "logs", "exports", "desktop")
+SETUP_SECTIONS = ("base", "midway", "tools", "firewall", "logs", "resolver", "exports", "desktop")
 # A queue's steps: the sections, then the opening act, which the Midway's job
 # worker takes itself (Portspoof built and started; its opening.py).
 OPENING_ACT = "portspoof"

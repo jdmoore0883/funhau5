@@ -32,8 +32,8 @@ Funhau5 setup: runs the setup's sections on the main server.
 Usage: setup.sh [--tags LIST] [--check] [--delete-failed-vm]
 
   --tags LIST  run only these sections, comma-separated, in this order:
-               base, midway (both: bootstrap), tools, firewall, resolver,
-               logs, exports, desktop
+               base, midway (both: bootstrap), tools, firewall, logs,
+               resolver, exports, desktop
   --check      dry run: show what would change, change nothing
   --delete-failed-vm
                if the firewall section fails after building the firewall VM,

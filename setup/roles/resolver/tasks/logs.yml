@@ -5,7 +5,7 @@
 # The resolver's log stream on the main server, from its manifest: pins its
 # SSH host key, checks that the stream key runs only the forced command, then
 # its log folder and stream (the honeypot role's service_logs.yml). Needs the
-# log disk (the logs section, earlier in a full run); without it, says so and
+# log disk (the logs section, before this one in a full run and in the queue); without it, says so and
 # goes on: the resolver works, only the stream waits.
 # Out: rs_logs_folder ("" if there is no log disk yet).
 

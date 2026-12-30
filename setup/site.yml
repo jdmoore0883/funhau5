@@ -64,8 +64,6 @@
       tags: [tools]
     - role: firewall
       tags: [firewall]
-    - role: resolver
-      tags: [resolver]
     # The core's playbooks for honeypot segments and honeypots, for the
     # Midway's root runner (installed only; made on demand).
     - role: segment
@@ -80,8 +78,11 @@
       tags: [firewall]
     # The log disk, the log stream and parser users, programs and units
     # (honeypot folders and streams are made per honeypot by the core).
+    # Before the resolver: its log stream needs the log disk.
     - role: logs
       tags: [logs]
+    - role: resolver
+      tags: [resolver]
     # Bigtop exports: Fluent Bit (as crier), stopped until a log server is
     # on (the Midway's runner writes its config).
     - role: exports

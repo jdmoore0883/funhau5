@@ -1,7 +1,7 @@
 {#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {#- Copyright (C) 2026 jdmoore0883 -#}
 {#- The back gate's banner on every page (T-094 B3), polling itself every 5
-    seconds: "Back gate open" (can't be dismissed), or, during the 10 minutes (backgate.CONFIRM_SECONDS)
+    seconds: "Back gate open" (can't be dismissed; only once it can be closed, views.backgate_now), or, during the 10 minutes (backgate.CONFIRM_SECONDS)
     after a close, the countdown with Keep. Nothing once it is kept closed.
     page_path: the page it sits on, where Keep comes back to. #}
 {%- set b = backgate %}
@@ -21,7 +21,7 @@
     </form>
     {%- endif %}
   </section>
-  {%- elif b and b.open %}
+  {%- elif b and b.can_close %}
   <section class="panel backgate-banner" role="status" aria-label="Back gate open">
     <span><strong>Back gate open:</strong> the Proxmox host and the main server can also be reached directly on your network, not only through WAN 1.</span>
     <a href="{{ url_for('main.host_page', _anchor='backgate') }}">Close the back gate</a>

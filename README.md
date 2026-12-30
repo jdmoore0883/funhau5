@@ -38,6 +38,17 @@ Not here, folks. Here, every port you **don't** use opens into The Funhau5:
 </p>
 <!-- markdownlint-enable MD033 -->
 
+## Step inside
+
+On a fresh Proxmox VE host that does nothing else, as root:
+
+```sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/jdmoore0883/funhau5/dev/rollout.sh)"
+```
+
+First, check [what to bring to the fair](#what-to-bring-to-the-fair). Every
+step, and what's in this build: [Gates open](#gates-open).
+
 ## Why run The Funhau5?
 
 Most of what knocks on your door isn't a mastermind. It's mass campaigns going

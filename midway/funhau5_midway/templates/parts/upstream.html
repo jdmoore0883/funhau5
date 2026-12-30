@@ -12,7 +12,7 @@
     <p class="sub"><a href="{{ url_for('main.job_detail', job_id=upstream_job.id) }}">A change is {{ 'running' if upstream_job.state == 'running' else 'waiting' }}</a>: this works again once it is done.</p>
     {%- endif %}
     {%- if upstream is none %}
-    <p class="sub check-failed">The present setting can't be read. Run Stage 2 again if this stays.</p>
+    <p class="sub check-failed">The present setting can't be read. If this stays, run <code>sudo funhau5-setup resolver</code> in a terminal on the main server.</p>
     {%- endif %}
     {%- for e in errors %}
     <p class="alert" role="alert">{{ e }}</p>

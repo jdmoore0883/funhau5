@@ -22,7 +22,7 @@
           Details are in {{ funhau5_log | default('the log') }}.
       when: not (hostvars['resolver'].rs_guest_done | default(false) | bool)
 
-    # Sections after the resolver's first part (logs) used, and deleted, a
+    # Sections after the resolver's first part may have used, and deleted, a
     # folder of their own, with the Proxmox certificate in it: back to ours,
     # and fetch the certificate again.
     - name: Back to this section's temporary folder

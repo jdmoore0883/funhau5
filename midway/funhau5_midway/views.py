@@ -101,7 +101,9 @@ def _overview(window=None):
         if which:
             firewall.annotate(row, statuses[which])
             row["checking"] = jobs.pending(g.db, f"{which}_status")
-    dns_row, _, _ = resolver.status(backend, data.get("resolvers"), activity)
+    dns_row, _, _ = resolver.status(
+        backend, data.get("resolvers"), activity, setup.waiting_for(g.db, "logs", "resolver")
+    )
     data["rows"] = [
         *data["rows"],
         dns_row,
@@ -187,14 +189,35 @@ def _rebuild_check(row, values, applied, led):
         row["rebuild_blocked"] = found["reason"]
 
 
+def _wan1_from_host(state):
+    """WAN 1's address as the host reports it every minute (state: the back
+    gate's, backgate.view or read_state), once the gatekeeper is up and WAN 1's
+    forwards are in place; "" until then."""
+    if not state or not state["wan1"]:
+        return ""
+    # [] is "none yet"; None (can't be read) doesn't hold it back.
+    return state["wan1"] if current_app.config["BACKEND"].wan1_forwards() != [] else ""
+
+
+def _wans(statuses):
+    """firewall.wans, with WAN 1's address from the host until the
+    gatekeeper's status has one: the setup checks it after the firewall section."""
+    wans = firewall.wans(statuses)
+    for w in wans:
+        if w["name"] == "wan1" and not w["address"]:
+            folder = current_app.config["SETTINGS"]["HOST_DIR"]
+            w["address"] = _wan1_from_host(backgate.read_state(folder))
+    return wans
+
+
 def _wans_with_macs(statuses):
-    """firewall.wans, each with its "mac" (None when it can't be read)."""
+    """_wans, each with its "mac" (None when it can't be read)."""
     try:
         macs = current_app.config["BACKEND"].wan_macs()
     except Exception:
         log.exception("the WANs' MAC addresses couldn't be read")
         macs = {}
-    wans = firewall.wans(statuses)
+    wans = _wans(statuses)
     for w in wans:
         w["mac"] = macs.get(w["name"])
     return wans
@@ -314,7 +337,7 @@ def host_page():
         data = {"host": None, "host_error": "The host's figures couldn't be read."}
     forwards = backend.wan1_forwards()
     statuses = {d: firewall.load(g.db, d) for d in firewall.DEVICES}
-    wan1 = next(w for w in firewall.wans(statuses) if w["name"] == "wan1")
+    wan1 = next(w for w in _wans(statuses) if w["name"] == "wan1")
     return render_template(
         "host.html",
         host=data.get("host"),
@@ -340,10 +363,14 @@ BACKGATE_REFUSED = {
 
 def backgate_now():
     """The back gate as the pages show it (backgate.view), for a signed-in
-    user; None otherwise."""
+    user; None otherwise. "can_close": whether it is open and can be
+    closed, with the gatekeeper up (the host knows WAN 1's address) and
+    WAN 1's forwards in place; the alerts and the Close button wait for it."""
     if not g.get("user"):
         return None
-    return backgate.current(current_app.config["SETTINGS"]["HOST_DIR"])
+    gate = backgate.current(current_app.config["SETTINGS"]["HOST_DIR"])
+    gate["can_close"] = bool(gate["open"] and _wan1_from_host(gate))
+    return gate
 
 
 def _request_host():
@@ -1229,7 +1256,11 @@ def _resolver():
     """The DNS resolver's row, guest and log folder (guest, folder: or None)."""
     backend = current_app.config["BACKEND"]
     try:
-        row, guest, folder = resolver.status(backend, backend.overview().get("resolvers"))
+        row, guest, folder = resolver.status(
+            backend,
+            backend.overview().get("resolvers"),
+            setting_up=setup.waiting_for(g.db, "logs", "resolver"),
+        )
         row["attention"] = attention.of(row)
         return row, guest, folder
     except Exception:

@@ -20,7 +20,7 @@ export LC_ALL=C.UTF-8
 
 readonly QUEUE_DIR=/var/lib/funhau5/setup
 # portspoof: the opening act, Portspoof built and started by the Midway itself.
-readonly ORDER=(tools firewall resolver logs exports desktop portspoof)
+readonly ORDER=(tools firewall logs resolver exports desktop portspoof)
 readonly INSTALL=/etc/funhau5/install.json
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly HERE

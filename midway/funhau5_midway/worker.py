@@ -15,8 +15,9 @@ It also runs the install's setup queue (setup.py, T-083): one section at a
 time, as jobs, taking in a new queue file when bootstrap.sh writes one. The
 queue's last step, the opening act (opening.py), builds and starts Portspoof
 with the honeypot jobs.
-While sections are still to set up, it doesn't check the routers' status or
-push lists to the firewall (they may not exist yet). Once a day it asks
+While sections are still to set up, it doesn't push lists to the firewall and
+checks the routers' status only once their own section is done, so the front
+page shows the WANs' addresses early (check_new_routers). Once a day it asks
 whether a newer release is out (updates.py), and what the honeypot
 catalogue lists (catalogue.py). It also keeps the deadline of a WAN 1 MAC
 change (wanmac.py, T-076): not kept in time, the old MAC goes back.
@@ -100,6 +101,8 @@ def run_forever(settings, stop=None, poll=1.0):
                 firewall.check(con, backend, "gatekeeper")
             elif job["kind"] == "setup_section":
                 setup.record(con, job, ok, message, data)
+                if ok:
+                    check_new_routers(con, backend, json.loads(job["params"])["section"])
             elif job["kind"] == "update_check":
                 updates.save(con, ok, message, data)
             elif job["kind"] == "update_apply":
@@ -131,6 +134,20 @@ def run_forever(settings, stop=None, poll=1.0):
             stop.wait(poll)
     updater.join(5)
     con.close()
+
+
+def check_new_routers(con, backend, section):
+    """After a section of the setup: check both routers once their own
+    section (firewall) is done; after each later one, again only a router whose
+    last check failed or gave no address for its WAN (a slow DHCP answer)."""
+    states = {r["section"]: r["state"] for r in setup.steps(con)}
+    if states.get("firewall") != "done":
+        return
+    for wan, which in firewall.OWNER.items():
+        status = firewall.load(con, which)
+        known = status is not None and status["ok"] and status["addresses"].get(wan)
+        if section == "firewall" or not known:
+            firewall.check(con, backend, which)
 
 
 def after_job(con, backend, job, ok, message, data):

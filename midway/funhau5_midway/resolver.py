@@ -24,6 +24,7 @@ DEFAULT_NAME = "0r4c13"
 TAGS = {"funhau5", "resolver"}
 WORDS = ("lookup", "honeypot")
 MAX_SERVERS = 4
+RUN_AGAIN = "run sudo funhau5-setup resolver in a terminal on the main server."
 
 
 def find(resources):
@@ -36,10 +37,12 @@ def find(resources):
     ]
 
 
-def status(backend, found, activity=None):
+def status(backend, found, activity=None, setting_up=False):
     """Its row, its guest and its log folder: (row, guest or None, folder's
     facts or None). found: find()'s list, or None if Proxmox can't be read.
-    activity(folder): the lookups and honeypots in its logs, if wanted."""
+    activity(folder): the lookups and honeypots in its logs, if wanted.
+    setting_up: the setup still has it to do (setup.waiting_for), so what is
+    missing isn't a problem yet."""
     guest = found[0] if found and len(found) == 1 else None
     folder = logfolders.resolver_folder(backend.logs_root(), guest.get("vmid") if guest else None)
     row = {
@@ -56,25 +59,28 @@ def status(backend, found, activity=None):
         "activity": None,
         "reboot": None,
         "note": None,
+        "todo": None,
     }
     if found is None:
         row["note"] = "Proxmox can't be read."
     elif guest is not None:
         row["name"] = str(guest.get("name") or row["name"])
         row.update(backend.figures(guest))
-        if folder is None:
-            row["note"] = (
-                "No log stream: its lookups aren't fetched. Run Stage 2 again to set it up."
-            )
+        if folder is None and not setting_up:
+            row["note"] = "No log stream: its lookups aren't fetched."
+            row["todo"] = f"To set it up, {RUN_AGAIN}"
     elif found:
         row["state"] = "error"
         row["note"] = "More than one container is tagged resolver; check them in Proxmox."
     elif folder is not None:
         row["state"] = "error"
-        row["note"] = "Its container is gone from Proxmox. Run Stage 2 again to rebuild it."
+        row["note"] = "Its container is gone from Proxmox."
+        row["todo"] = f"To rebuild it, {RUN_AGAIN}"
     else:
         row["state"] = "not installed"
-        row["note"] = "No container tagged resolver in Proxmox. Run Stage 2 to build it."
+        if not setting_up:
+            row["note"] = "No container tagged resolver in Proxmox."
+            row["todo"] = f"To build it, {RUN_AGAIN}"
     if folder is not None and activity is not None:
         row["activity"] = honeypots.activity_text(activity(folder["folder"]), words=WORDS)
     return row, guest, folder

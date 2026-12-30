@@ -80,7 +80,7 @@ Log in as `ringmaster`.
 
 The rest of the setup runs from the Midway's setup page, one section after
 another, about 30 minutes in all: the gatekeeper (the management router) and
-the firewall, the honeypots' DNS resolver, the logs, the log exports and the
+the firewall, the logs, the honeypots' DNS resolver, the log exports and the
 main server's desktop. The last step is the opening act: it builds Portspoof,
 the catch-all, and starts it on WAN 2. The setup is done once Portspoof is up.
 A step that fails because something didn't answer is tried again by itself.
@@ -95,7 +95,8 @@ Lost the link? It's in the main server's Notes too (Proxmox web UI, VM
 
 ## 5. Close the back gate
 
-While the back gate is open, every Midway page says so. Once the setup is
+Once the gatekeeper is up and WAN 1's ports are forwarded, every Midway page
+says so while the back gate is open. Once the setup is
 done, reserve WAN 1's address for the gatekeeper in your router's DHCP, then
 open the Midway at `https://<WAN 1>` and, on the Proxmox host's page, pick
 **Close the back gate**. The popup lists the addresses that stop working, the

@@ -22,7 +22,7 @@ FIREWALL_REBOOT = (
 JOB_FAILED = "Look at the job under Jobs, fix what it says, then try again."
 CHECK_FAILED = (
     "See that the firewall is running, then press Check now. "
-    "If it keeps failing, run Stage 2 again on the main server."
+    "If it keeps failing, run sudo funhau5-setup firewall in a terminal on the main server."
 )
 
 

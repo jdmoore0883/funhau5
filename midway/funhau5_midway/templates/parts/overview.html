@@ -12,7 +12,7 @@
     {%- if host %}
     <div class="tile">
       <div class="tile-label">Hardware host</div>
-      <div class="tile-value"><a href="{{ url_for('main.host_page') }}">{{ host.name }}</a>{% if backgate and backgate.open %} <a class="alert-mark" href="{{ url_for('main.host_page', _anchor='backgate') }}" title="Back gate open: close it on the host's page once the setup is done." aria-label="The host needs attention: the back gate is open">!</a>{% endif %}</div>
+      <div class="tile-value"><a href="{{ url_for('main.host_page') }}">{{ host.name }}</a>{% if backgate and backgate.can_close %} <a class="alert-mark" href="{{ url_for('main.host_page', _anchor='backgate') }}" title="Back gate open: close it on the host's page once the setup is done." aria-label="The host needs attention: the back gate is open">!</a>{% endif %}</div>
       <div class="sub">{{ host.state }}</div>
     </div>
     <div class="tile"><div class="tile-label">CPU</div><div class="tile-value num">{{ host.cpu | percent }}</div></div>

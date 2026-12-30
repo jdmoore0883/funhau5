@@ -34,8 +34,8 @@ SECTIONS = (
     "midway",
     "tools",
     "firewall",
-    "resolver",
     "logs",
+    "resolver",
     "exports",
     "desktop",
     "portspoof",
@@ -45,8 +45,8 @@ NAMES = {
     "midway": "The Midway",
     "tools": "Tools and system updates",
     "firewall": "Gatekeeper and firewall",
-    "resolver": "DNS resolver for the honeypots",
     "logs": "Log disk, stream and parser",
+    "resolver": "DNS resolver for the honeypots",
     "exports": "Log exports (Bigtop)",
     "desktop": "Desktop over RDP, with Firefox",
     "portspoof": "The opening act: Portspoof, built and started",
@@ -158,6 +158,11 @@ def busy(con):
     """True while a queue has sections still to set up."""
     row = con.execute("SELECT 1 FROM setup WHERE state != 'done' LIMIT 1").fetchone()
     return row is not None
+
+
+def waiting_for(con, *sections):
+    """True while the queue still has any of these sections to set up."""
+    return any(r["section"] in sections and r["state"] != "done" for r in steps(con))
 
 
 def resume_orphans(con):

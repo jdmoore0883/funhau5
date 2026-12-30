@@ -16,11 +16,15 @@ this is the full list for this build.
 
 - **Containers only.** VM honeypots are coming.
 - **Bandwidth caps only.** Each honeypot has a bandwidth cap; the finer upload
-  limits are saved but not applied yet.
+  limits are saved but not applied yet. Visitors can ask iperf to send, so its
+  cap is all that keeps them from filling your upload: set it well under your
+  upload speed.
 - **ICMP (ping) is blocked, not answered.**
 - **iperf logs some visits without an address.** iperf3 doesn't say who opened a
   connection that never became a speed test, such as a port scan. The firewall's
   log does: look there for the same time and port 5201.
+- **A broken connection can stop iperf 2.** It starts again by itself within
+  about 2 seconds. A test running on port 5001 at that moment is cut off.
 
 ## Network
 

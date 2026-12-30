@@ -22,6 +22,23 @@ Midway before the gatekeeper and the firewall exist, and the Proxmox host
 keeps its own. Rollout's summary shows them. Once the setup is done, you
 [close the back gate](#5-close-the-back-gate) and only the two above stay.
 
+### Which one is which: read the MAC
+
+Once the setup has built the two routers, your own router's device list shows
+two new devices. Their MAC addresses tell you which is which:
+
+| MAC address starts with | Reads as | Which address | What it's for |
+| --- | --- | --- | --- |
+| `5A:FE:C0:DE` | "safe code" | WAN 1, the gatekeeper | **Safe: management.** The Midway, remote desktop, SSH. Never forward ports from the internet here. |
+| `BA:17:ED` | "baited" | WAN 2, the firewall | **Bait: the honeypots.** Forward your ports here. |
+
+The rest of each address is random, picked once by the setup, so it stays the
+same and two Funhau5s can share a network. Reserve an address for each in your
+router's DHCP. If you change a MAC in the Midway, change its reservation too.
+
+The joke stays on your own network: visitors from the internet never see these
+MAC addresses. The honeypots' own cards use real vendors' addresses.
+
 ## 1. Run Rollout
 
 Rollout is Funhau5's installer. On the Proxmox host's shell (the web UI's
@@ -97,7 +114,8 @@ Lost the link? It's in the main server's Notes too (Proxmox web UI, VM
 
 Once the gatekeeper is up and WAN 1's ports are forwarded, every Midway page
 says so while the back gate is open. Once the setup is
-done, reserve WAN 1's address for the gatekeeper in your router's DHCP, then
+done, reserve WAN 1's address for the gatekeeper in your router's DHCP (the
+device whose [MAC](#which-one-is-which-read-the-mac) starts with `5A:FE:C0:DE`), then
 open the Midway at `https://<WAN 1>` and, on the Proxmox host's page, pick
 **Close the back gate**. The popup lists the addresses that stop working, the
 ones to use instead and the gatekeeper's WAN 1 MAC; tick the box and close.
@@ -112,7 +130,9 @@ same page, or on the Proxmox host's console, as root, `funhau5-backgate open`
 
 ## 6. Forward the ports
 
-Portspoof is already up and waiting. On your edge firewall or router, forward
+Portspoof is already up and waiting. First, reserve WAN 2's address for the
+firewall in your router's DHCP: the device whose
+[MAC](#which-one-is-which-read-the-mac) starts with `BA:17:ED`. Then, on your edge firewall or router, forward
 every port you don't already use, TCP and UDP, to The Funhau5's honeypot
 address (WAN 2). Keep your real services as they are. See [Where The Funhau5 goes](../README.md#where-the-funhau5-goes).
 

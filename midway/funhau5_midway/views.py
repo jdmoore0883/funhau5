@@ -261,7 +261,7 @@ def _front_page(asked=None, upload_error=None):
     )
 
 
-def _catalogue_popup(rows):
+def _catalogue_popup(rows, fresh=False):
     """What the "Select from catalogue" popup shows (catalogue.py, T-084).
     rows: the front page's."""
     con = g.db
@@ -270,11 +270,27 @@ def _catalogue_popup(rows):
     except Exception:
         log.exception("the honeypot modules couldn't be read for the catalogue")
         modules = []
+    entries = catalogue.entries(con, modules, rows)
+    check = next(iter(jobs.waiting(con, "catalogue_check")), None)
+    running = jobs.active(con)
+    waits = check and check["state"] == "queued" and running["state"] == "running"
     return {
         "status": catalogue.load(con),
-        "entries": catalogue.entries(con, modules, rows),
-        "checking": jobs.pending(con, "catalogue_check"),
+        "entries": entries,
+        "checking": check is not None,
+        # The job a queued check waits for (they run one at a time), or None.
+        "waits_for": running["id"] if waits else None,
+        "busy": check is not None or any(e["busy"] for e in entries),
+        # False in the front page's own copy: it fetches a fresh one when opened.
+        "fresh": fresh,
     }
+
+
+@bp.route("/parts/catalogue")
+def catalogue_part():
+    data, _ = _overview()
+    popup = _catalogue_popup(data["rows"], fresh=True)
+    return render_template("parts/catalogue.html", catalogue=popup)
 
 
 @bp.route("/modules/upload", methods=["POST"])
@@ -522,6 +538,8 @@ def update_apply():
 def catalogue_check():
     job_id = jobs.enqueue(g.db, "catalogue_check", g.user)
     log.info("catalogue check asked for by %s (job %s)", g.user, job_id)
+    if "HX-Request" in request.headers:  # from the popup, which stays open
+        return catalogue_part()
     return redirect(url_for("main.index", _anchor="upload"), code=303)
 
 

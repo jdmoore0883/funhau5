@@ -1,0 +1,57 @@
+{#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- Copyright (C) 2026 jdmoore0883 -#}
+{#- The "Select from catalogue" popup (catalogue.py, T-084). The front page
+    holds a copy from when it loaded, which fetches a fresh one as soon as it
+    is opened; that one polls itself every 2 seconds while a check, an add or
+    an update is on its way. An update that replaces a honeypot asks first,
+    in the same dialog, and takes this one's place there. #}
+{%- from "parts/prompt.html" import prompt with context %}
+<div class="prompt-form catalogue"
+  {%- if not catalogue.fresh or catalogue.busy %} hx-get="{{ url_for('main.catalogue_part') }}" hx-trigger="{{ 'every 2s' if catalogue.fresh else 'load' }}" hx-swap="outerHTML"{% endif %}>
+  <h2 class="prompt-title" id="prompt-title">Honeypot catalogue</h2>
+  {%- set status = catalogue.status %}
+  <p class="muted" role="status">
+    {%- if catalogue.waits_for %}Waiting for job #{{ catalogue.waits_for }} to finish, then it checks.
+    {%- elif not status %}Not checked yet: it is checked once a day.
+    {%- else %}Checked {{ status.checked | clock }}: {{ status.message }}{% endif %}
+  </p>
+  {%- if catalogue.entries %}
+  <ul class="catalogue-list">
+    {%- for entry in catalogue.entries %}
+    <li class="catalogue-item">
+      <div class="catalogue-text">
+        <strong>{{ entry.title }}</strong> <span class="muted">{{ entry.version }}{% if entry.installed and entry.installed != entry.version %} (here: {{ entry.installed }}){% endif %}</span>
+        {%- if entry.summary %}<br><span class="muted">{{ entry.summary }}</span>{% endif %}
+      </div>
+      {%- if entry.honeypot %}
+      {%- set pot = entry.honeypot %}
+      {%- call prompt("Update", "Update " ~ pot.name ~ " to " ~ entry.version ~ "?", url_for('main.catalogue_add'), "Yes, update", button_class="button") %}
+      <input type="hidden" name="module" value="{{ entry.name }}">
+      <p class="sub">Update {{ pot.name }} from {{ entry.installed }} to {{ entry.version }}? The new version is fetched and checked first. Then its guest is deleted and built again from it, with its saved settings, on the same segment ({{ pot.segment }}), and makes a new clean backup. Its logs are kept and carry on. It is off WAN 2 while it is built (this takes a while), then {{ 'enabled again' if pot.enabled else 'left stopped' }}.</p>
+      {%- endcall %}
+      {%- elif entry.action %}
+      <form method="post" action="{{ url_for('main.catalogue_add') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <input type="hidden" name="module" value="{{ entry.name }}">
+        <button class="button" type="submit">{{ 'Update' if entry.action == 'update' else 'Add' }}</button>
+      </form>
+      {%- else %}
+      <span class="muted">
+        {%- if entry.page %}<a href="{{ url_for('main.honeypot_page', module=entry.page) }}">{{ entry.why }}</a>
+        {%- else %}{{ entry.why }}{% endif %}</span>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- elif status %}
+  <p>Nothing to add yet.</p>
+  {%- endif %}
+  <p class="muted">Add puts a honeypot in the list above, ready to install with its settings. Update also replaces its honeypot, if there is one. Portspoof is built in.</p>
+  <div class="prompt-actions">
+    <form method="post" action="{{ url_for('main.catalogue_check') }}" hx-post="{{ url_for('main.catalogue_check') }}" hx-target="closest .catalogue" hx-swap="outerHTML">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="button button-quiet" type="submit"{% if catalogue.checking %} disabled{% endif %}>{{ 'Waiting…' if catalogue.waits_for else 'Checking…' if catalogue.checking else 'Check again' }}</button>
+    </form>
+    <button class="button button-quiet" type="button" data-prompt-close>Close</button>
+  </div>
+</div>

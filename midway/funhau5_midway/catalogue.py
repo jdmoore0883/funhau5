@@ -112,7 +112,8 @@ def entries(con, modules, rows=()):
 
     action: "add" (not here), "update" (a newer version), None (here, or it
     can't be installed: then why says so). honeypot: the row of the honeypot
-    an update replaces, or None. modules: the back end's list; rows: the front
+    an update replaces, or None. page: the module whose page why links to, or
+    None. busy: a job is at work on it. modules: the back end's list; rows: the front
     page's."""
     status = load(con) or {}
     here = {m["name"]: m for m in modules}
@@ -123,7 +124,8 @@ def entries(con, modules, rows=()):
     for entry in status.get("modules", []):
         item, mine = dict(entry), here.get(entry["name"])
         item["installed"] = mine["version"] if mine else ""
-        item["action"], item["why"], item["honeypot"] = None, "", None
+        item["action"], item["why"], item["honeypot"], item["page"] = None, "", None, None
+        item["busy"] = entry["name"] in adding or entry["name"] in updating
         if entry["name"] in adding:
             item["why"] = "Adding…"
         elif entry["name"] in updating:
@@ -144,8 +146,15 @@ def entries(con, modules, rows=()):
 
 def _update(item, row):
     """Offer the newer version, unless its honeypot can't be rebuilt now."""
-    if row is not None and "rebuild" not in row["actions"]:
-        item["why"] = f"{row['name']} is busy" if row.get("job") else f"See {row['name']} first"
+    if row is not None and row.get("job"):
+        item["why"], item["busy"] = f"{row['name']} is busy", True
+    elif row is not None and row.get("gone"):
+        # A failed update or rebuild leaves the entry without its guest.
+        what = "The last build failed" if row.get("error") else "Its guest is gone"
+        item["why"] = f"{what}: delete {row['name']}'s entry first"
+        item["page"] = row["module"]
+    elif row is not None and "rebuild" not in row["actions"]:
+        item["why"], item["page"] = f"See {row['name']} first", row["module"]
     elif row is not None and row.get("rebuild_blocked"):
         item["why"] = row["rebuild_blocked"]
     else:

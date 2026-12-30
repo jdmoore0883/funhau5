@@ -459,6 +459,8 @@ def rows(con, modules, guests, figures, activity=None):
             "reboot": None,
             "segment": rec["segment"] if rec else None,
             "installed": False,
+            # Its entry is left, its guest isn't there any more.
+            "gone": False,
             # Whether the register says enabled (a reset returns it to that).
             "enabled": bool(rec and rec["enabled"]),
             # Its internet access (None: not known), and whether the switch may change it.
@@ -480,7 +482,7 @@ def rows(con, modules, guests, figures, activity=None):
                 row["state"] = "error"
                 row["note"] = f"Its guest ({rec['vmid']}) is gone from Proxmox."
                 row["todo"] = "Delete it here to clean up what is left, then install it again."
-                row["installed"] = True
+                row["installed"] = row["gone"] = True
                 row["actions"] = ["delete", "purge"]
             else:
                 row["state"] = "not installed"

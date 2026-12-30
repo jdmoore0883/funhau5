@@ -1408,7 +1408,7 @@ def _honeypot_rebuild(data, before=0, swap=None):
         if not ok:
             return False, (
                 f"The honeypot on {segment} was deleted for its rebuild (its logs kept),"
-                f" but couldn't be built again: {message} Install it again."
+                f" but couldn't be built again: {message} Delete its entry, then install it again."
             )
         made = rest[0]
         made["state"] = "stopped"
@@ -1436,7 +1436,7 @@ def _honeypot_rebuild(data, before=0, swap=None):
         if deleted:
             return False, (
                 f"The honeypot on {segment} was deleted for its rebuild (its logs kept),"
-                f" but couldn't be built again: {e}. Install it again."
+                f" but couldn't be built again: {e}. Delete its entry, then install it again."
             )
         return False, f"The honeypot on {segment} couldn't be rebuilt: {e}."
     how = "enabled again" if made["state"] == "exposed" else "left stopped"

@@ -26,6 +26,9 @@ document.addEventListener("click", (event) => {
     const template = opener.parentElement.querySelector(":scope > template");
     if (template) {
       dialog.replaceChildren(template.content.cloneNode(true));
+      if (window.htmx) { // a copied popup may refresh itself (the catalogue's)
+        window.htmx.process(dialog);
+      }
       if (!dialog.open) { // a prompt opened from the popup takes its place
         dialog.showModal();
       }

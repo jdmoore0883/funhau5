@@ -18,6 +18,9 @@ this is the full list for this build.
 - **Bandwidth caps only.** Each honeypot has a bandwidth cap; the finer upload
   limits are saved but not applied yet.
 - **ICMP (ping) is blocked, not answered.**
+- **iperf logs some visits without an address.** iperf3 doesn't say who opened a
+  connection that never became a speed test, such as a port scan. The firewall's
+  log does: look there for the same time and port 5201.
 
 ## Network
 

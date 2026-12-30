@@ -58,7 +58,7 @@
   <footer class="footer">
     <div class="footer-inner">
       {#- The licence's Appropriate Legal Notices (AGPL section 5(d), T-097). #}
-      <span>Funhau5 {{ version }} · © 2026 jdmoore0883 · free software under the GNU AGPL v3 or later, with no warranty · <a href="{{ source_url }}/blob/main/LICENSE">Licence</a> · <a href="{{ source_url }}">Source code</a></span>
+      <span>Funhau5 {{ version }} · © 2026 jdmoore0883 · free software under the GNU AGPL v3 or later, with no warranty · <a href="{{ source_url }}/blob/main/LICENSE" rel="noopener noreferrer" target="_blank">Licence</a> · <a href="{{ source_url }}" rel="noopener noreferrer" target="_blank">Source code</a></span>
       {%- if theme %}
       <span>Theme: {{ theme.title }}{% if user %} · <a href="{{ url_for('main.settings_page') }}">Change theme</a>{% endif %}</span>
       {%- endif %}

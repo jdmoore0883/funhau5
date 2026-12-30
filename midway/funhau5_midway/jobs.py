@@ -216,6 +216,14 @@ def waiting(con, kind):
     ).fetchall()
 
 
+def done_part(job):
+    """How much of a running job is done, from 0 to 1: its finished steps, so
+    the one at work doesn't count. None if it can't tell (no steps, or one)."""
+    if job["state"] != "running" or not job["steps"] or job["steps"] < 2:
+        return None
+    return min(max((job["step"] or 0) - 1, 0) / job["steps"], 1)
+
+
 def queued_count(con):
     return con.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
 
@@ -266,10 +274,19 @@ def run(con, backend, job):
             text = str(event.get("message", ""))[:2000]
             if kind == "progress":
                 con.execute(
-                    "UPDATE jobs SET step = ?, steps = ?, message = ? WHERE id = ?",
-                    (_int(event.get("step")), _int(event.get("steps")), text, job["id"]),
+                    "UPDATE jobs SET step = ?, steps = ?, message = ?, step_started = ?,"
+                    " task = NULL WHERE id = ?",
+                    (
+                        _int(event.get("step")),
+                        _int(event.get("steps")),
+                        text,
+                        _since(event.get("at")),
+                        job["id"],
+                    ),
                 )
                 _event(con, job["id"], "progress", text)
+            elif kind == "task":
+                con.execute("UPDATE jobs SET task = ? WHERE id = ?", (text[:200], job["id"]))
             elif kind in ("log", "error"):
                 _event(con, job["id"], kind, text)
             elif kind == "result":
@@ -356,6 +373,12 @@ def _event(con, job_id, kind, message):
         "INSERT INTO job_events (job_id, at, type, message) VALUES (?, ?, ?, ?)",
         (job_id, db.now(), kind, message),
     )
+
+
+def _since(value):
+    """When a step started: as the runner says, never later than now."""
+    now = db.now()
+    return min(value, now) if type(value) in (int, float) and value > 0 else now
 
 
 def _int(value):

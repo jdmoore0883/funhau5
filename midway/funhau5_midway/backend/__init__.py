@@ -36,8 +36,9 @@ A back end has these methods:
   retries, errors, dropped_records, ..., uptime}}; uptime: seconds since
   Fluent Bit started), or None when it isn't running
 - run_action(action, params) -> iterator of events, used only by the job
-  worker. Events are dicts with a "type": "progress" (step, steps, message),
-  "log" (message) and, last, one "result" (ok, message, and for some
+  worker. Events are dicts with a "type": "progress" (step, steps, message;
+  at: when the step started, if not now), "task" (message: the task at work,
+  shown but not kept), "log" (message) and, last, one "result" (ok, message, and for some
   actions "data": firewall_status gives version, addresses, uplinks, reboot_pending;
   gatekeeper_status the same, with dns: servers and uplink_servers).
 

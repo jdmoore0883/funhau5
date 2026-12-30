@@ -13,7 +13,7 @@ password_change and login_status (a password never goes into a job).
 Python standard library only.
 
 Input: one line, a JSON object {"action": NAME, "input": {...}}. Output: JSON
-lines, "progress" and "log" events while it runs, "error" events with a
+lines, "progress", "task" and "log" events while it runs, "error" events with a
 failure's details (its last lines, secrets masked) and one "result" at the
 end. The unit starts it as "funhau5-run --socket"; without --socket it is
 root running it by hand, the request on stdin.
@@ -576,6 +576,11 @@ def emit(kind, **fields):
 
 def progress(step, steps, message):
     emit("progress", step=step, steps=steps, message=message)
+
+
+def at_task(message, **fields):
+    """The task at work: shown while it runs, not kept in the job's log."""
+    emit("task", message=message, **fields)
 
 
 # What follows these words in a failure's lines is masked before the lines
@@ -2464,6 +2469,7 @@ def _core_playbook(playbook, extra, out_var="segment_out", timeout=CORE_TIMEOUT)
                 task = re.match(r"^TASK \[(.{1,300})\]", line)
                 if task:
                     emit("log", message=task.group(1))
+                    at_task(task.group(1).split(" : ", 1)[-1])
             proc.wait()
         finally:
             timer.cancel()
@@ -3029,6 +3035,8 @@ SETUP_DIR = "/var/lib/funhau5/setup"
 SETUP_TAG = "funhau5-setup"
 SETUP_TIMEOUT = 4 * 3600
 SETUP_POLL = 2
+# How a report from setup's progress plugin starts (setup/callback_plugins).
+SETUP_PROGRESS = "funhau5-progress "
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 SYSTEMCTL = "/usr/bin/systemctl"
 JOURNALCTL = "/usr/bin/journalctl"
@@ -3058,13 +3066,17 @@ def action_setup_section(data):
     rc_file = os.path.join(SETUP_DIR, f"result-{section}.rc")
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     cursor = os.path.join(STATE_DIR, f"setup-{section}.cursor")
-    progress(position, total, f"Setting up: {section}")
+    progress(0, 0, f"Setting up: {section}")
+    stage = None
     if _unit_active(unit):
         emit("log", message=f"{section} is already running: following it")
+        # Where it stands: the reports before the cursor aren't read again.
+        _, stage = _setup_reports(_journal(unit, _unit_invocation(unit)), stage)
     elif data["resume"] == "yes" and os.path.exists(rc_file):
         rc = _read_rc(rc_file)
         emit("log", message=f"{section} ended while nobody was following it (exit code {rc})")
-        return _setup_result(section, position, total, rc, _journal(unit, None, last=300))
+        lines, _ = _setup_split(_journal(unit, None, last=300))
+        return _setup_result(section, position, total, rc, lines)
     else:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(rc_file)
@@ -3079,7 +3091,8 @@ def action_setup_section(data):
     lines = []
     deadline = time.monotonic() + SETUP_TIMEOUT
     while True:
-        for line in _journal(unit, invocation, cursor=cursor):
+        new, stage = _setup_reports(_journal(unit, invocation, cursor=cursor), stage)
+        for line in new:
             lines.append(line)
             task = re.match(r"^TASK \[(.{1,300})\]", line)
             if task:
@@ -3099,11 +3112,44 @@ def action_setup_section(data):
                 {"section": section, "rc": None, "transient": False},
             )
         time.sleep(SETUP_POLL)
-    lines += _journal(unit, invocation, cursor=cursor)
+    lines += _setup_split(_journal(unit, invocation, cursor=cursor))[0]
     with contextlib.suppress(FileNotFoundError):
         os.unlink(cursor)
     rc = _read_rc(rc_file) if os.path.exists(rc_file) else None
     return _setup_result(section, position, total, rc, lines)
+
+
+def _setup_split(lines):
+    """Setup's output, without the progress plugin's reports, and the reports."""
+    output, reports = [], []
+    for line in lines:
+        if not line.startswith(SETUP_PROGRESS):
+            output.append(line)
+            continue
+        with contextlib.suppress(ValueError):
+            report = json.loads(line[len(SETUP_PROGRESS) :])
+            if isinstance(report, dict):
+                reports.append(report)
+    return output, reports
+
+
+def _setup_reports(lines, stage):
+    """Pass on where the section stands: each new stage, then the task at work.
+    Returns the lines without the reports, and the stage."""
+    output, reports = _setup_split(lines)
+    for report in reports:
+        if report.get("stage") != stage:
+            stage = report.get("stage")
+            emit(
+                "progress",
+                step=stage,
+                steps=report.get("stages"),
+                message=str(report.get("name", "")),
+                at=report.get("since"),
+            )
+    if reports:
+        at_task(str(reports[-1].get("task", "")))
+    return output, stage
 
 
 def _setup_start(section, unit, rc_file):
@@ -3120,6 +3166,7 @@ def _setup_start(section, unit, rc_file):
             "--collect",
             "--quiet",
             "--expand-environment=no",
+            f"--setenv=FUNHAU5_PROGRESS={section}",
             f"--property=SyslogIdentifier={SETUP_TAG}",
             "--",
             "/bin/bash",
@@ -3398,7 +3445,16 @@ CHANGES_URL = "https://github.com/jdmoore0883/funhau5/compare/"
 _RANK = {"dev": 0, "alpha": 1, "beta": 2, None: 3}
 # What a changed file in the checkout sets up again (the rest of a role's
 # folder: the sections whose plays use the role, from the new site.yml).
-UPDATE_NONE = frozenset({"setup/VERSION", "setup/setup.sh", "setup/bootstrap.sh"})
+UPDATE_NONE = frozenset(
+    {
+        "setup/VERSION",
+        "setup/setup.sh",
+        "setup/bootstrap.sh",
+        # The job bar's stages: read from the checkout at each run.
+        "setup/stages.yml",
+        "setup/callback_plugins/funhau5_progress.py",
+    }
+)
 UPDATE_SECTION = {
     # The core's playbooks, copied to /opt/funhau5/core by the firewall section.
     "setup/segment.yml": "firewall",

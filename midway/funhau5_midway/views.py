@@ -481,9 +481,11 @@ def backgate_ask():
 @bp.route("/parts/jobbar")
 def jobbar():
     con = g.db
+    job = jobs.active(con)
     return render_template(
         "parts/jobbar.html",
-        job=jobs.active(con),
+        job=job,
+        part=jobs.done_part(job) if job else None,
         queued=jobs.queued_count(con),
         setup_info=setup.summary(con),
     )

@@ -72,6 +72,18 @@ def duration(seconds):
     return f"{minutes} min"
 
 
+def elapsed(timestamp):
+    """The time since then, to the second: 42 s, 9 min 42 s, 1 h 2 min."""
+    if timestamp is None:
+        return "–"
+    seconds = max(0, int(db.now() - timestamp))
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return duration(seconds)
+
+
 def clock(timestamp):
     """A time as UTC, e.g. 2026-12-09 21:04:05 UTC."""
     if timestamp is None:
@@ -92,6 +104,7 @@ def register(app):
     app.add_template_filter(nbytes)
     app.add_template_filter(ago)
     app.add_template_filter(duration)
+    app.add_template_filter(elapsed)
     app.add_template_filter(clock)
     app.add_template_global(memory)
     app.add_template_global(size)

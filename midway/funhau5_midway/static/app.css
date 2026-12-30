@@ -274,6 +274,66 @@ a:hover {
   );
 }
 
+/* The stripes move while something runs. The bar is replaced every second, so
+   one turn takes a second too: the pattern repeats every 20px / cos 45deg. */
+@property --stripes {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@keyframes stripes {
+  to {
+    --stripes: 28.284px;
+  }
+}
+
+.progress {
+  animation: stripes 1s linear infinite;
+}
+
+.progress-still {
+  animation: none;
+}
+
+.progress::-webkit-progress-value {
+  background-size: 28.284px 100%;
+  background-position-x: var(--stripes);
+}
+
+.progress::-moz-progress-bar {
+  background-size: 28.284px 100%;
+  background-position-x: var(--stripes);
+}
+
+/* No steps to count: the whole bar moves. */
+.progress:indeterminate {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--accent, #f2b84b) 0 10px,
+    var(--accent-deep, #d99a2b) 10px 20px
+  );
+  background-size: 28.284px 100%;
+  background-position-x: var(--stripes);
+  opacity: 0.6;
+}
+
+.progress:indeterminate::-webkit-progress-bar {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress {
+    animation: none;
+  }
+}
+
+/* The task at work and the clocks, on a line of their own. */
+.jobbar-now {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+
 /* ------------------------------------------------------------ host strip */
 
 .overview {

@@ -1,0 +1,120 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Each setup section's stages, in the order they run: what the Midway's job bar
+# counts (callback_plugins/funhau5_progress.py reports them).
+#
+# A stage is a task, by its file (role/file, in the role's tasks folder) and
+# its name; a "(...)" that ends the task's name may be left out. A stage starts
+# when its task does and lasts until the next stage's task. One that doesn't run
+# this time (e.g. the firewall is kept, not built) is passed over.
+#
+# Not a block's name (Ansible doesn't announce blocks), nor one with {{ }}.
+# Rename a task listed here, and rename it here too: otherwise its stage is
+# passed over (nothing else breaks).
+
+base:
+  - base/main:
+      - Install the Midway's packages
+      - Make the main server's certificate
+      - Show the Midway's address on the VM's console
+      - Install the funhau5-setup command
+
+midway:
+  - midway/main:
+      - Check that the bundle carries the Midway
+      - Add the users' own groups
+      - Add the Midway's folders
+      - Install the app
+      - Install the root runner
+      - Add the services
+      - Start the services
+      - Add nginx's site for the Midway
+      - Wait for the Midway's login page
+
+tools:
+  - tools/main:
+      - Upgrade the system
+      - Install the main server's tools
+      - Turn on daily security updates
+
+firewall:
+  - firewall/main:
+      - The module split
+      - Proxmox
+      - LAN 1 bridge
+      - Transit bridge
+      - This VM's LAN 1 NIC
+      - Gatekeeper
+      - Build the gatekeeper
+      - Wait for the gatekeeper
+      - The gatekeeper's rules and WAN 1's forwards
+      - Firewall VM
+  - firewall/build:
+      - The image
+  - firewall/image:
+      - Upload the image
+  - firewall/build:
+      - Run the module's build
+      - Upload the files the build listed
+      - Describe the firewall VM
+      - Start it
+  - firewall/main:
+      - Wait for the firewall
+      - WAN 2
+      - The firewall's uplink rules
+      - The guest agent
+      - Remote logging
+      - The firewall's status
+      - The gatekeeper's hairpin guard
+      - Share the certificates with Firefox
+  - segment/main:
+      - Install the roles it uses
+  - honeypot/main:
+      - Install the built-in modules
+  - login/main:
+      - Pass the password on to every firewall
+
+logs:
+  - logs/main:
+      - Install XFS's tools
+      - The log disk
+      - Install the stream and parser programs
+      - Start the parser
+      - The syslog listener
+
+resolver:
+  - resolver/main:
+      - Proxmox
+      - Firewall VM
+      - DNS bridge
+      - The firewall's NIC on the DNS bridge
+      - The container
+      - Segment DNS on the firewall
+      - Reach it
+  - resolver_guest/main:
+      - Packages
+      - Unbound
+      - The lookup log's program
+      - dnsdist
+      - Turn the services on
+      - Check that Unbound answers
+      - The log stream's account
+  - resolver/finish:
+      - End the build on the firewall
+      - Its log stream
+      - Write the resolver summary
+
+exports:
+  - exports/main:
+      - Fluent Bit's signing key
+      - Install Fluent Bit
+      - Add its user
+      - Install its unit
+
+desktop:
+  - desktop/main:
+      - Install the desktop
+      - Look for fonts
+      - Set up Firefox

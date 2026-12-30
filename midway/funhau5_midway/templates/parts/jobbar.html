@@ -9,24 +9,33 @@
     <span class="jobbar-name">{{ setup_info.name }}</span>
     <span class="muted">Section {{ setup_info.done + 1 }} of {{ setup_info.total }}
       {%- if setup_info.failed %}: it needs you{% elif setup_info.current.state == 'waiting' and setup_info.current.attempts %}: trying again soon{% endif %}</span>
-    <progress class="progress" max="{{ setup_info.total }}" value="{{ setup_info.done }}">{{ setup_info.done }} of {{ setup_info.total }}</progress>
+    <progress class="progress{% if setup_info.failed %} progress-still{% endif %}" max="{{ setup_info.total }}" value="{{ setup_info.value }}">{{ setup_info.done }} of {{ setup_info.total }}</progress>
     <a href="{{ url_for('main.setup_page') }}">Setup page</a>
   </section>
   {%- endif %}
   {%- if job %}
+  {#- Setup's jobs count stages (setup/stages.yml) and name the task at work;
+      in the others, a task is named once it has ended. #}
+  {%- set staged = job.kind == 'setup_section' %}
+  {%- set word = 'stage' if staged else 'step' %}
   <section class="panel jobbar" aria-label="Running job" aria-live="polite">
     <span class="jobbar-label">{{ 'Job running' if job.state == 'running' else 'Job waiting' }}</span>
     <span class="jobbar-name">#{{ job.id }} {{ job.kind }}</span>
     <span class="muted">
-      {%- if job.step and job.steps %}Step {{ job.step }} of {{ job.steps }}: {% endif %}{{ job.message or 'Waiting for the job worker' }}
+      {%- if job.step and job.steps %}{{ word | capitalize }} {{ job.step }} of {{ job.steps }}: {% endif %}{{ job.message or 'Waiting for the job worker' }}
       {%- if others > 0 %} · {{ others }} more waiting{% endif %}
     </span>
-    {%- if job.step and job.steps %}
-    <progress class="progress" max="{{ job.steps }}" value="{{ job.step }}">{{ job.step }} of {{ job.steps }}</progress>
+    {%- if part is not none %}
+    <progress class="progress" max="1" value="{{ part | round(3) }}">{{ (part * 100) | round | int }}%</progress>
     {%- else %}
     <progress class="progress"></progress>
     {%- endif %}
     <a href="{{ url_for('main.job_detail', job_id=job.id) }}">Details</a>
+    {%- if job.state == 'running' %}
+    <span class="jobbar-now muted" aria-live="off">
+      {%- if job.task %}{{ 'Now' if staged else 'Last task' }}: {{ job.task }} · {% endif %}
+      {%- if job.step and job.steps and job.steps > 1 %}this {{ word }} {{ job.step_started | elapsed }} · {% endif %}job {{ job.started | elapsed }}</span>
+    {%- endif %}
   </section>
   {%- endif %}
 </div>

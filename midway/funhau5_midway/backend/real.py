@@ -536,6 +536,7 @@ def _parse(line):
         return None
     if not isinstance(event, dict) or event.get("type") not in (
         "progress",
+        "task",
         "log",
         "result",
         "read",

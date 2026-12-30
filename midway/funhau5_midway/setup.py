@@ -143,15 +143,28 @@ def summary(con):
     if not rows:
         return None
     current = next((r for r in rows if r["state"] != "done"), None)
+    done = sum(r["state"] == "done" for r in rows)
     return {
         "total": len(rows),
-        "done": sum(r["state"] == "done" for r in rows),
+        "done": done,
+        # The bar's length: the sections done, and the part done of the one at work.
+        "value": round(done + _part(con, current), 3),
         "current": current,
         "name": NAMES.get(current["section"], current["section"]) if current else None,
         "failed": current is not None and current["state"] == "failed",
         "complete": current is None,
         "now": db.now(),
     }
+
+
+def _part(con, row):
+    """How much of the section at work is done, from 0 to 1 (its job's stages)."""
+    if row is None or row["state"] != "running" or row["job_id"] is None:
+        return 0
+    job = jobs.get(con, row["job_id"])
+    if job is None or job["kind"] != "setup_section":
+        return 0
+    return jobs.done_part(job) or 0
 
 
 def busy(con):

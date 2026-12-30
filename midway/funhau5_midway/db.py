@@ -14,7 +14,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA = """
 CREATE TABLE settings (
@@ -227,6 +227,11 @@ CREATE TABLE setup (
     message  TEXT,
     updated  REAL NOT NULL
 );
+""",
+    # The job bar (T-078): when a job's step started, and the task at work.
+    14: """
+ALTER TABLE jobs ADD COLUMN step_started REAL;
+ALTER TABLE jobs ADD COLUMN task TEXT;
 """,
 }
 

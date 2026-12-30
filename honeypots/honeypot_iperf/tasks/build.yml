@@ -118,9 +118,22 @@
   loop_control:
     label: "{{ item.filter }}"
 
+# With every variable the run scripts pass: jq won't compile a filter that
+# uses one it wasn't given.
 - name: Check the filters (jq compiles them)
   ansible.builtin.command:
-    argv: [jq, --raw-input, --argjson, port, "0", --from-file, "{{ ipf_lib_dir }}/{{ item.filter }}", /dev/null]
+    argv:
+      - jq
+      - --raw-input
+      - --argjson
+      - port
+      - "0"
+      - --arg
+      - self
+      - "{{ funhau5_input.guest.address }}"
+      - --from-file
+      - "{{ ipf_lib_dir }}/{{ item.filter }}"
+      - /dev/null
   loop: "{{ ipf_servers }}"
   loop_control:
     label: "{{ item.filter }}"

@@ -257,12 +257,13 @@ def _front_page(asked=None, upload_error=None):
             "endings": uploads.ENDINGS_TEXT,
             "max_mb": uploads.MAX_BYTES // 2**20,
         },
-        catalogue=_catalogue_popup(),
+        catalogue=_catalogue_popup(data["rows"]),
     )
 
 
-def _catalogue_popup():
-    """What the "Select from catalogue" popup shows (catalogue.py, T-084)."""
+def _catalogue_popup(rows):
+    """What the "Select from catalogue" popup shows (catalogue.py, T-084).
+    rows: the front page's."""
     con = g.db
     try:
         modules = current_app.config["BACKEND"].modules()
@@ -271,7 +272,7 @@ def _catalogue_popup():
         modules = []
     return {
         "status": catalogue.load(con),
-        "entries": catalogue.entries(con, modules),
+        "entries": catalogue.entries(con, modules, rows),
         "checking": jobs.pending(con, "catalogue_check"),
     }
 
@@ -526,12 +527,20 @@ def catalogue_check():
 
 @bp.route("/catalogue/add", methods=["POST"])
 def catalogue_add():
-    """Add (or update) one module the last catalogue check listed."""
+    """Add (or update) one module the last catalogue check listed. An update
+    of a module in use rebuilds its honeypot from the new version (T-108)."""
     con = g.db
     name = request.form.get("module", "")
-    if not catalogue.can_add(con, current_app.config["BACKEND"].modules(), name):
+    modules = current_app.config["BACKEND"].modules()
+    data, _ = _overview()
+    entry = catalogue.offered(con, modules, data["rows"], name)
+    if entry is None:
         abort(409)
-    job_id = jobs.enqueue(con, "catalogue_fetch", g.user, {"module": name})
+    kind, params = "catalogue_fetch", {"module": name}
+    if entry["honeypot"] is not None:
+        mod = next(m for m in modules if m["name"] == name)
+        kind, params = "honeypot_update", _rebuild_params(entry["honeypot"], mod)
+    job_id = jobs.enqueue(con, kind, g.user, params)
     log.info("%s asked for from the catalogue by %s (job %s)", name, g.user, job_id)
     return redirect(url_for("main.job_detail", job_id=job_id), code=303)
 

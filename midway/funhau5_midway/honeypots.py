@@ -38,11 +38,15 @@ KINDS = (
     "honeypot_disable",
     "honeypot_reset",
     "honeypot_rebuild",
+    "honeypot_update",
     "honeypot_internet",
     "honeypot_cap",
     "honeypot_delete",
     "honeypot_purge",
 )
+# Jobs that make a fresh guest on the same segment (an update: from its
+# module's newer version in the catalogue, T-108).
+REBUILDS = ("honeypot_rebuild", "honeypot_update")
 # Jobs that keep a row's actions off while they wait or run (module_remove:
 # older queued jobs; Purge replaces it, T-079).
 BUSY_KINDS = (*KINDS, "module_remove")
@@ -230,7 +234,7 @@ def record(con, job, ok, message, data, catch_all=False, suggested=(), applied=N
         return
     data = data if isinstance(data, dict) else {}
     with db.transaction(con):
-        if not ok and kind == "honeypot_rebuild" and data.get("vmid"):
+        if not ok and kind in REBUILDS and data.get("vmid"):
             # Rebuilt, but not enabled again: the new guest, stopped, with the error.
             _upsert(
                 con,
@@ -272,7 +276,7 @@ def record(con, job, ok, message, data, catch_all=False, suggested=(), applied=N
                 last_error=None,
                 error_at=None,
             )
-        elif kind == "honeypot_rebuild":
+        elif kind in REBUILDS:
             # A fresh guest on the same segment and logs; enabled again, or
             # left stopped, as before. Its upload limits and cap stay.
             on = data.get("state") == "exposed"
@@ -527,7 +531,7 @@ def rows(con, modules, guests, figures, activity=None):
             row["job"] = {"id": job["id"], "kind": job["kind"], "state": job["state"]}
             row["actions"] = []
             row["internet_switch"] = False
-            if job["kind"] in ("honeypot_create", "honeypot_rebuild"):
+            if job["kind"] in ("honeypot_create", *REBUILDS):
                 row["state"] = "building"
         out.append(row)
     return out

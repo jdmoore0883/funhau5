@@ -26,7 +26,9 @@ document.addEventListener("click", (event) => {
     const template = opener.parentElement.querySelector(":scope > template");
     if (template) {
       dialog.replaceChildren(template.content.cloneNode(true));
-      dialog.showModal();
+      if (!dialog.open) { // a prompt opened from the popup takes its place
+        dialog.showModal();
+      }
     }
   } else if (event.target.closest("[data-prompt-close]") || event.target === dialog) {
     dialog.close();

@@ -81,6 +81,12 @@ JOB_CHECKS = {
         "segment": _SEGMENT,
         "after": re.compile(r"^(enable|stop)$"),
     },
+    # A rebuild onto the catalogue's version of its module (T-108).
+    "honeypot_update": {
+        **_CREATE,
+        "segment": _SEGMENT,
+        "after": re.compile(r"^(enable|stop)$"),
+    },
     "honeypot_purge": {
         "module": re.compile(r"^honeypot_[a-z0-9_]{1,40}$"),
         "segment": re.compile(r"^(HP(0[1-9]|[1-9][0-9]))?$"),

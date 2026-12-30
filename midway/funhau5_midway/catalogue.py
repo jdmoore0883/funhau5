@@ -7,6 +7,9 @@ page's "Select from catalogue" popup shows the last answer, with Check again.
 Add queues catalogue_fetch: the runner adds the module's files the way an
 upload is added, so it joins the honeypots list ready to install. Portspoof
 is built in and never in the catalogue.
+Update, on a newer version: the module's files alone if no honeypot is made
+from it (catalogue_fetch again); else honeypot_update (T-108), which also
+rebuilds the honeypot from them, its logs, settings and state kept.
 """
 
 import json
@@ -104,21 +107,27 @@ def _version_key(text):
     return tuple(int(x) for x in found.groups()) if found else None
 
 
-def entries(con, modules):
+def entries(con, modules, rows=()):
     """The popup's list: each catalogue module with what can be done with it.
 
     action: "add" (not here), "update" (a newer version), None (here, or it
-    can't be installed: then why says so). modules: the back end's list."""
+    can't be installed: then why says so). honeypot: the row of the honeypot
+    an update replaces, or None. modules: the back end's list; rows: the front
+    page's."""
     status = load(con) or {}
     here = {m["name"]: m for m in modules}
+    installed = {r["module"]: r for r in rows if r.get("kind") == "honeypot" and r["installed"]}
+    updating = {json.loads(j["params"])["module"] for j in jobs.waiting(con, "honeypot_update")}
     adding = {json.loads(j["params"]).get("module") for j in jobs.waiting(con, "catalogue_fetch")}
     out = []
     for entry in status.get("modules", []):
         item, mine = dict(entry), here.get(entry["name"])
         item["installed"] = mine["version"] if mine else ""
-        item["action"], item["why"] = None, ""
+        item["action"], item["why"], item["honeypot"] = None, "", None
         if entry["name"] in adding:
             item["why"] = "Adding…"
+        elif entry["name"] in updating:
+            item["why"] = "Updating…"
         elif mine is not None and not mine.get("uploaded"):
             item["why"] = "Built in"
         elif not entry["installable"]:
@@ -126,13 +135,24 @@ def entries(con, modules):
         elif mine is None:
             item["action"] = "add"
         elif (_version_key(entry["version"]) or ()) > (_version_key(mine["version"]) or ()):
-            item["action"] = "update"
+            _update(item, installed.get(entry["name"]))
         else:
             item["why"] = "Added"
         out.append(item)
     return out
 
 
-def can_add(con, modules, name):
-    """True if the last check lists the module and it can be added or updated now."""
-    return any(e["name"] == name and e["action"] for e in entries(con, modules))
+def _update(item, row):
+    """Offer the newer version, unless its honeypot can't be rebuilt now."""
+    if row is not None and "rebuild" not in row["actions"]:
+        item["why"] = f"{row['name']} is busy" if row.get("job") else f"See {row['name']} first"
+    elif row is not None and row.get("rebuild_blocked"):
+        item["why"] = row["rebuild_blocked"]
+    else:
+        item["action"], item["honeypot"] = "update", row
+
+
+def offered(con, modules, rows, name):
+    """The module's entry if it can be added or updated now, else None."""
+    found = (e for e in entries(con, modules, rows) if e["name"] == name and e["action"])
+    return next(found, None)

@@ -60,6 +60,7 @@ JOB_ACTIONS = (
     "honeypot_disable",
     "honeypot_reset",
     "honeypot_rebuild",
+    "honeypot_update",
     "honeypot_internet",
     "honeypot_cap",
     "honeypot_delete",

@@ -165,7 +165,7 @@ def after_honeypot_job(con, backend, job, ok, message, data):
         module = honeypots.module_of(con, params)
         mod = modules.get(module, {})
         suggested, applied = mod.get("limits", ()), None
-        if mod and job["kind"] in ("honeypot_create", "honeypot_rebuild"):
+        if mod and job["kind"] in ("honeypot_create", *honeypots.REBUILDS):
             # Its saved upload limits (its module's, if none were saved), and
             # what its guest was built with (T-079).
             suggested = details.load(con, mod, retention.default(con))["limits"]

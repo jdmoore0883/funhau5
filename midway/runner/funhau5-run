@@ -93,6 +93,11 @@ Actions:
                    segment, carrying on in the same log folder, then enabled
                    again ("enable") or left stopped ("stop"); "data":
                    honeypot_create's, and state
+  honeypot_update  {honeypot_rebuild's}  the honeypot onto the catalogue's
+                   version of its module (T-108): the new files fetched and
+                   checked, then honeypot_rebuild, which puts them in place
+                   once the old honeypot is gone; the old files are put back
+                   if the new one can't be built; "data": honeypot_rebuild's
   honeypot_enable  {"segment": "HP01"}  the honeypot on that segment
                    started, health-checked and exposed (its forwards on
                    WAN 2, through the firewall module's expose); again on
@@ -1373,9 +1378,17 @@ def action_honeypot_create(data):
 def action_honeypot_rebuild(data):
     """Delete (logs kept), create again on the same segment in the same log
     folder, then enable again if asked: three steps, each as on its own."""
-    segment = data["segment"]
+    return _honeypot_rebuild(data)
+
+
+def _honeypot_rebuild(data, before=0, swap=None):
+    """The rebuild itself. before: steps the caller has already done; swap:
+    called once the old honeypot is gone, before the new one is built (an
+    update puts the module's new files in place there)."""
+    segment, steps = data["segment"], before + 3
+    deleted, made = False, None
     try:
-        progress(1, 3, f"Deleting the honeypot on {segment} (its logs kept)")
+        progress(before + 1, steps, f"Deleting the honeypot on {segment} (its logs kept)")
         ok, message, *rest = _honeypot_delete(segment, "keep")
         if not ok:
             return False, f"The honeypot on {segment} couldn't be rebuilt: {message}"
@@ -1385,7 +1398,10 @@ def action_honeypot_rebuild(data):
                 f"The honeypot on {segment} couldn't be rebuilt: there was no honeypot"
                 " with logs to carry on in. Install it instead."
             )
-        progress(2, 3, f"Building it again on {segment}")
+        deleted = True
+        progress(before + 2, steps, f"Building it again on {segment}")
+        if swap is not None:
+            swap()
         ok, message, *rest = _honeypot_create(
             dict(data, logs_folder=gone["logs_folder"]), segment=segment
         )
@@ -1397,7 +1413,7 @@ def action_honeypot_rebuild(data):
         made = rest[0]
         made["state"] = "stopped"
         if data["after"] == "enable":
-            progress(3, 3, "Enabling it again")
+            progress(before + 3, steps, "Enabling it again")
             ok, message, *rest = _honeypot_power("enable", segment)
             if not ok:
                 # Rebuilt all the same: the Midway's register takes the new guest.
@@ -1410,6 +1426,18 @@ def action_honeypot_rebuild(data):
             made["state"] = "exposed"
             made["forwards"] = rest[0]["forwards"]
     except RuntimeError as e:
+        if made is not None:
+            made["state"] = "stopped"
+            return (
+                False,
+                f"The honeypot on {segment} was rebuilt, but couldn't be enabled again: {e}.",
+                made,
+            )
+        if deleted:
+            return False, (
+                f"The honeypot on {segment} was deleted for its rebuild (its logs kept),"
+                f" but couldn't be built again: {e}. Install it again."
+            )
         return False, f"The honeypot on {segment} couldn't be rebuilt: {e}."
     how = "enabled again" if made["state"] == "exposed" else "left stopped"
     return (
@@ -1418,6 +1446,72 @@ def action_honeypot_rebuild(data):
         f" {made['module_version'] or ''}, carrying on in its logs ({made['logs']}), {how}.",
         made,
     )
+
+
+def action_honeypot_update(data):
+    """A honeypot onto its module's newer version from the catalogue (T-108):
+    the new files fetched and checked beside the old ones, then a rebuild that
+    puts them in place once the old honeypot is gone. Until then nothing is
+    touched; if the new one can't be built, the old files are put back."""
+    name, segment = data["module"], data["segment"]
+    not_yet = f"The honeypot on {segment} wasn't updated, and nothing was changed"
+    ok, found, *extra = _catalogue_entry(name, steps=6)
+    if not ok:
+        return (False, f"{not_yet}: {found}", *extra)
+    work = tempfile.mkdtemp(prefix=".new-", dir=HONEYPOT_MODULES_DIR)
+    files = None
+    try:
+        try:
+            with tempfile.TemporaryFile() as tar:
+                progress(2, 6, f"Packing {found['title']} {found['version']}")
+                _catalogue_pack(found, tar)
+                progress(3, 6, "Checking the new version")
+                files = _module_unpack(tar, work, (name, found["version"]))
+            if not files.used_by:
+                raise RuntimeError("no honeypot is made from it; add the new version instead")
+            if not files.replaces:
+                raise RuntimeError(f"{name} isn't here yet; add it instead")
+            _fits_new_version(data, files.manifest)
+        except RuntimeError as e:
+            return False, f"{not_yet}: {e}."
+        ok, message, *rest = _honeypot_rebuild(data, before=3, swap=files.place)
+        if ok:
+            return (True, message, *rest)
+        if not rest and files.placed:
+            try:
+                files.put_back()
+                message += (
+                    f" The old version of {name} is back in the honeypots list: Install"
+                    " builds that one, or update it from the catalogue and install that."
+                )
+            except OSError as e:
+                message += (
+                    f" The old version's files couldn't be put back ({e.strerror}):"
+                    f" Install tries {found['version']} again."
+                )
+        return (False, message, *rest)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _fits_new_version(data, manifest):
+    """The honeypot's settings against the new version's manifest (already
+    checked by the core), before anything is deleted. A port the new version
+    dropped is left out of them; what it can't be built with is refused."""
+    forwards = [int(f["port"]) for f in manifest.get("forwards") or []]
+    given = {p["port"]: p["outside"] for p in ports_list(data["ports"])}
+    data["ports"] = ",".join(f"{p}:{o}" for p, o in given.items() if p in forwards)
+    outside = [o for o in (given.get(p, p) for p in forwards) if o]
+    if len(set(outside)) != len(outside):
+        raise RuntimeError(
+            "the new version has a port that another of its ports already uses on WAN 2;"
+            " change that one on its page first"
+        )
+    disk = int(manifest["guest"]["disk_gb"])
+    if data["disk_gb"] and data["disk_gb"] < disk:
+        raise RuntimeError(
+            f"the new version needs a disk of at least {disk} GB; set that on its page first"
+        )
 
 
 def action_honeypot_purge(data):
@@ -2019,16 +2113,55 @@ def _module_add(path):
             shutil.rmtree(work, ignore_errors=True)
 
 
-def _module_install(tar, work, expect=None):
-    """Check the unpacked module and move it in place. expect: the catalogue's
-    (name, version) for a module fetched from it; None for an upload."""
+class _ModuleFiles:
+    """A module unpacked and checked in work, ready to be put in place."""
+
+    def __init__(self, work, new, manifest, used_by, version):
+        self.new, self.manifest, self.used_by = new, manifest, used_by
+        self.old = os.path.join(work, "old")
+        self.failed = os.path.join(work, "failed")
+        self.version = version  # the catalogue's, or None for an upload
+        self.target = os.path.join(HONEYPOT_MODULES_DIR, manifest["name"])
+        self.replaces = os.path.lexists(self.target)
+        self.placed = False
+
+    def place(self):
+        """In place of the old files (if any), which are kept in work."""
+        mark = os.path.join(self.new, UPLOADED_MARK)
+        where = {"catalogue": self.version} if self.version else {}
+        with open(mark, "w", encoding="utf-8") as f:
+            json.dump({"uploaded": int(time.time()), **where}, f)
+        os.chmod(mark, 0o644)
+        try:
+            if self.replaces:
+                os.rename(self.target, self.old)
+            try:
+                os.rename(self.new, self.target)
+            except OSError:
+                if self.replaces:
+                    os.rename(self.old, self.target)
+                raise
+        except OSError as e:
+            raise RuntimeError(f"it couldn't be moved in place ({e.strerror})") from e
+        self.placed = True
+
+    def put_back(self):
+        """The old files again, as before place()."""
+        os.rename(self.target, self.failed)
+        os.rename(self.old, self.target)
+        self.placed = False
+
+
+def _module_unpack(tar, work, expect=None):
+    """Unpack the module in work and check it: a _ModuleFiles. expect: the
+    catalogue's (name, version) for a module fetched from it; None for an
+    upload."""
     unpacked, new = os.path.join(work, "unpacked"), os.path.join(work, "module")
     os.mkdir(unpacked, 0o755)
     tar.seek(0)
     _write_files(tar, unpacked)
     os.rename(_module_root(unpacked), new)
     os.chmod(new, 0o755)  # noqa: S103 (modules are readable by all)
-    progress(2, 3, "Checking the module")
     manifest = _read_manifest(os.path.join(new, "manifest.yml"))
     name = manifest["name"]
     if expect is not None and (name, str(manifest.get("version", ""))) != expect:
@@ -2039,33 +2172,29 @@ def _module_install(tar, work, expect=None):
     if not os.path.isfile(os.path.join(new, "tasks", "build.yml")):
         raise RuntimeError("it has no tasks/build.yml")
     target = os.path.join(HONEYPOT_MODULES_DIR, name)
-    replaced = os.path.lexists(target)
-    if replaced and not _is_uploaded(target):
+    if os.path.lexists(target) and not _is_uploaded(target):
         raise RuntimeError(f"{name} is a built-in module and can't be replaced")
     used_by = _module_check(name, new)
-    if used_by:
-        raise RuntimeError(f"{name} is in use by {used_by}; delete that honeypot first")
+    return _ModuleFiles(work, new, manifest, used_by, expect[1] if expect else None)
+
+
+def _module_install(tar, work, expect=None):
+    """Check the unpacked module and move it in place, if no honeypot is made
+    from it (expect: as for _module_unpack)."""
+    progress(2, 3, "Checking the module")
+    files = _module_unpack(tar, work, expect)
+    manifest, name = files.manifest, files.manifest["name"]
+    if files.used_by:
+        raise RuntimeError(f"{name} is in use by {files.used_by}; delete that honeypot first")
     progress(3, 3, "Adding the module")
-    mark = os.path.join(new, UPLOADED_MARK)
-    with open(mark, "w", encoding="utf-8") as f:
-        json.dump({"uploaded": int(time.time()), **({"catalogue": expect[1]} if expect else {})}, f)
-    os.chmod(mark, 0o644)
-    old = os.path.join(work, "old")
-    if replaced:
-        os.rename(target, old)
-    try:
-        os.rename(new, target)
-    except OSError as e:
-        if replaced:
-            os.rename(old, target)
-        raise RuntimeError(f"it couldn't be moved in place ({e.strerror})") from e
+    files.place()
     data = {
         "module": name,
         "title": _plain(manifest.get("title") or name, 60),
         "version": _plain(manifest.get("version") or "", 30),
-        "replaced": replaced,
+        "replaced": files.replaces,
     }
-    what = "replaced" if replaced else "added"
+    what = "replaced" if files.replaces else "added"
     if expect is not None:
         what += " from the catalogue"
     return (
@@ -2387,7 +2516,7 @@ class _Timer:
         self._timer.cancel()
 
 
-# honeypot_create's input (honeypot_rebuild's too).
+# honeypot_create's input (honeypot_rebuild's and honeypot_update's too).
 # ------------------------------------------------------------ exports
 
 
@@ -3724,11 +3853,11 @@ def action_catalogue_check(_data):
     return True, f"The catalogue lists {count} honeypot{'s' if count != 1 else ''}.", data
 
 
-def action_catalogue_fetch(data):
-    """Add one module from the catalogue, ready to install, like an upload."""
-    name = data["module"]
+def _catalogue_entry(name, steps=4):
+    """The branch fetched, and its catalogue's entry for one module:
+    (True, entry), or a failed action's answer."""
     install = _install_settings()
-    progress(1, 4, "Fetching the catalogue")
+    progress(1, steps, "Fetching the catalogue")
     why = _catalogue_fetch_ref(install)
     if why is not None:
         return False, f"The catalogue couldn't be fetched: {why}", {"transient": True}
@@ -3742,12 +3871,25 @@ def action_catalogue_fetch(data):
         return False, f"{name} isn't in the catalogue.", None
     if not entry["installable"]:
         return False, f"{entry['title']} needs core {entry['core']} or newer: update first.", None
-    tree = f"{CATALOGUE_REF}:honeypots/{entry['folder']}"
+    return True, entry
+
+
+def _catalogue_pack(entry, tar):
+    """An entry's folder from the fetched ref, as a plain tar."""
+    _catalogue_archive(f"{CATALOGUE_REF}:honeypots/{entry['folder']}", tar)
+
+
+def action_catalogue_fetch(data):
+    """Add one module from the catalogue, ready to install, like an upload."""
+    name = data["module"]
+    ok, entry, *extra = _catalogue_entry(name)
+    if not ok:
+        return (False, entry, *extra)
     work = tempfile.mkdtemp(prefix=".new-", dir=HONEYPOT_MODULES_DIR)
     try:
         with tempfile.TemporaryFile() as tar:
             progress(2, 4, f"Packing {entry['title']} {entry['version']}")
-            _catalogue_archive(tree, tar)
+            _catalogue_pack(entry, tar)
             ok, message, *extra = _module_install(tar, work, (name, entry["version"]))
         return (ok, message, *extra)
     except RuntimeError as e:
@@ -3810,6 +3952,10 @@ ACTIONS = {
     "honeypot_rebuild": (
         {**CREATE_INPUT, "segment": Segment(), "after": Choice("enable", "stop")},
         action_honeypot_rebuild,
+    ),
+    "honeypot_update": (
+        {**CREATE_INPUT, "segment": Segment(), "after": Choice("enable", "stop")},
+        action_honeypot_update,
     ),
     "honeypot_purge": (
         {

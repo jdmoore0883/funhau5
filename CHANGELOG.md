@@ -36,7 +36,8 @@ The first builds on the `dev` channel. Expect rough edges.
   traffic as soon as the setup is done; every full setup run brings it back if
   it was deleted or disabled.
 - **The honeypot catalogue**, with an iperf speed test server (iperf 2 and
-  iperf3).
+  iperf3). Update replaces a honeypot with its newer version in one go: its
+  logs and settings are kept, and it's enabled again if it was.
 - **Log exports** to your SIEM or syslog server, plain or over TLS.
 - **One `ringmaster` login** for the Midway, the main server, its desktop,
   the firewall's and the gatekeeper's web UIs and the Proxmox web UI, changed

@@ -91,7 +91,7 @@
           ansible.builtin.set_fact:
             sg_bridge: >-
               {{ range(1, 1000) | map('string') | map('regex_replace', '^', 'vmbr')
-              | reject('in', sg_nets | map(attribute='iface') | list) | first }}
+              | reject('in', sg_nets | map(attribute='iface') | list + sg_fw_nics.keys() | list) | first }}
 
         - name: Add the bridge on the host
           ansible.builtin.include_tasks: fw.yml

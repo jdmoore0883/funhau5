@@ -38,6 +38,7 @@
         hp_seg_id: "{{ honeypot_segment | lower }}"
         hp_backups_deleted: 0
         hp_backups_left: 0
+        segment_known: {}
 
     - name: Proxmox
       ansible.builtin.include_tasks: fw.yml
@@ -58,6 +59,23 @@
           More than one honeypot is tagged {{ hp_seg_id }}
           ({{ hp_on_segment | map(attribute='vmid') | join(', ') }}). Check them in Proxmox.
       when: hp_on_segment | length > 1
+
+    # Read while it is there: if the bridge is missing from the host's network
+    # settings, only the guest says which segment it was (_repair.yml).
+    - name: Its bridge
+      when: hp_on_segment | length == 1
+      block:
+        - name: Read its config
+          ansible.builtin.include_tasks: fw.yml
+          vars:
+            hp_fw_task: pve.yml
+            pve_method: GET
+            pve_path: "/nodes/{{ hp_on_segment[0].node }}/{{ hp_on_segment[0].type }}/{{ hp_on_segment[0].vmid }}/config"
+
+        - name: Keep it
+          ansible.builtin.set_fact:
+            segment_known: >-
+              {{ {pve_data.net0 | default('') | regex_findall('bridge=([^,]+)') | join: honeypot_segment} }}
 
     # Disabled first (decided 2026-12-15): an exposed honeypot's forwards are
     # taken back before its guest goes.

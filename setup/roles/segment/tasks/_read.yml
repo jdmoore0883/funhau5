@@ -1,0 +1,50 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Read the segments from Proxmox: the host's network settings (each segment's
+# bridge has its name as comment) and the firewall VM's config.
+# Out: sg_nets, sg_fw_cfg, sg_segments (name: bridge), sg_spares (bridges),
+#      sg_fw_nics (bridge: netN), sg_lost (bridges the firewall has a NIC on
+#      that aren't in the host's network settings).
+
+- name: Read the host's network settings
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/network"
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    sg_nets: "{{ pve_data }}"
+
+- name: Read the firewall VM's config
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    sg_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ fw_vmid }}/config"
+
+- name: Keep it, and find the segments, the spares and the firewall's NICs on them
+  ansible.builtin.set_fact:
+    sg_fw_cfg: "{{ pve_data }}"
+    sg_segments: >-
+      {{ dict(sg_bridges | selectattr('comments', 'match', '^' ~ (segment_bridge_comment | regex_escape) ~ ' HP[0-9]{2}\s*$')
+      | map(attribute='comments') | map('trim') | map('regex_replace', '^.* ', '')
+      | zip(sg_bridges | selectattr('comments', 'match', '^' ~ (segment_bridge_comment | regex_escape) ~ ' HP[0-9]{2}\s*$')
+      | map(attribute='iface'))) }}
+    sg_spares: >-
+      {{ sg_bridges | selectattr('comments', 'match', '^' ~ (segment_spare_comment | regex_escape) ~ '\s*$')
+      | map(attribute='iface') | sort | list }}
+    sg_fw_nics: >-
+      {{ dict(pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$')
+      | map(attribute='value') | map('regex_findall', 'bridge=([^,]+)') | map('join')
+      | zip(pve_data | dict2items | selectattr('key', 'match', '^net[0-9]+$') | map(attribute='key'))) }}
+  vars:
+    sg_bridges: >-
+      {{ sg_nets | selectattr('type', 'equalto', 'bridge') | selectattr('comments', 'defined') | list }}
+
+- name: Find the bridges missing from the host's network settings
+  ansible.builtin.set_fact:
+    sg_lost: "{{ sg_fw_nics.keys() | reject('in', sg_nets | map(attribute='iface') | list) | sort | list }}"

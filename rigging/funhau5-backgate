@@ -8,9 +8,11 @@
 # (the gatekeeper) and WAN 2 (the firewall) stay on the bridge and everything
 # is reached through WAN 1's forwards. Open, the bridge has an address of the
 # host's again (DHCP, or with --restore the original settings, saved at the
-# first close). A close that isn't confirmed opens the gate again after a few
-# minutes (funhau5-backgate-watch.timer, which also keeps the console's login
-# screen up to date). Settings: the file below, written by Rollout.
+# first close). Only that bridge's settings are ever put back: honeypots add
+# bridges of their own to the same file in the meantime. A close that isn't
+# confirmed opens the gate again after a few minutes
+# (funhau5-backgate-watch.timer, which also keeps the console's login screen up
+# to date). Settings: the file below, written by Rollout.
 
 set -Eeuo pipefail
 export LC_ALL=C
@@ -141,6 +143,23 @@ bridge_method() { # method < interfaces > interfaces
     { print }'
 }
 
+# The network settings as they are now, with the WAN bridge's IPv4 stanza
+# from a saved copy: whatever was added since (the honeypots' bridges) stays.
+# Fails if either has no such stanza.
+bridge_from() { # saved interfaces > interfaces
+  awk -v b="$WAN_BRIDGE" '
+    FNR == 1 { file++ }
+    !/^[ \t]/ { inb = 0 }
+    $1 == "iface" && $2 == b && $3 == "inet" {
+      inb = 1
+      if (file == 1) saved = 1
+      else if (!done) { printf "%s", stanza; done = 1 }
+    }
+    file == 1 { if (inb) stanza = stanza $0 "\n"; next }
+    !inb { print }
+    END { exit !(saved && done) }' "$1" "$INTERFACES"
+}
+
 # /etc/hosts with the host's own name on $LAN1_HOST.
 hosts_on_lan1() {
   awk -v h="$LAN1_HOST" -v n="$(hostname -s)" '
@@ -210,10 +229,15 @@ apply_close() {
 # Open with the settings of one copy (before or original); the main server's
 # card plugged in again.
 apply_restore() { # before | original
-  local from=$BEFORE what="saved at this close"
+  local from=$BEFORE what="saved at this close" new
   if [[ $1 == original ]]; then from=$ORIGINAL what="original (saved at the first close)"; fi
   [[ -d $from ]] || die "Nothing saved to restore ($from)."
-  replace_file "$INTERFACES" <"$from/interfaces"
+  if new=$(bridge_from "$from/interfaces"); then
+    replace_file "$INTERFACES" <<<"$new"
+  else
+    say "No settings for $WAN_BRIDGE to swap in $INTERFACES: putting the whole saved file back."
+    replace_file "$INTERFACES" <"$from/interfaces"
+  fi
   reload_network
   say "$WAN_BRIDGE: the settings $what are back."
   replace_file /etc/hosts <"$from/hosts"

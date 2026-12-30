@@ -1992,6 +1992,15 @@ def theme_asset(name, filename):
     return send_file(path, max_age=3600)
 
 
+@bp.route("/favicon.ico")
+def favicon():
+    """There is no icon. Browsers ask for one by themselves: sent on to the
+    login page, that would replace the token of the login form just opened."""
+    response = current_app.response_class(status=204)
+    response.cache_control.max_age = 86400
+    return response
+
+
 @bp.route("/vendor/htmx.min.js")
 def htmx():
     # On the main server nginx serves this file itself (Debian's libjs-htmx).

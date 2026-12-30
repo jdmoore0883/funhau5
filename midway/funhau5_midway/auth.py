@@ -46,7 +46,7 @@ LONGEST_WAIT = 60 * 60
 MAX_PASSWORD = 1024
 
 # Pages anyone may open: the login page and what it needs to look right.
-PUBLIC = {"auth.login", "main.theme_asset", "main.htmx", "static"}
+PUBLIC = {"auth.login", "main.favicon", "main.theme_asset", "main.htmx", "static"}
 
 
 def _hash(session_id):

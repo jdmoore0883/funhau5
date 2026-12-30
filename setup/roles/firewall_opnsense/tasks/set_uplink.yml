@@ -14,7 +14,9 @@
 # DHCP); a static one gets <NAME>_STATIC, made here. Rules that send traffic
 # through the WAN name its gateway, so they are moved to the new one. Until
 # they are, the egress guards (_policy.yml) keep that traffic off the other
-# WAN. WAN 1's gateway is the firewall's default one; WAN 2's never is.
+# WAN. The uplink's gateway is the firewall's default one; WAN 2's never is:
+# that is checked before anything is applied, since a firewall whose default
+# gateway moved can't reach the main server any more.
 
 - name: Read the core's input
   ansible.builtin.include_tasks: _input.yml
@@ -131,6 +133,19 @@
       and opn_up_gw_rows[0].gateway | default('') == funhau5_input.segment.gateway)
       if opn_up_static | bool else opn_ifs[opn_up_if].link_type | default('', true) == 'dhcp' }}
 
+# Even if the WAN has its address: a run that stopped halfway may have saved a
+# change that is applied below.
+- name: The firewall's own gateway, before any other
+  when: funhau5_input.segment.role == 'honeypot_uplink'
+  block:
+    - name: Make sure OPNsense keeps it
+      ansible.builtin.include_tasks: _own_gateway.yml
+
+    - name: Note the change
+      ansible.builtin.set_fact:
+        opn_up_changed: true
+      when: opn_own_added | bool
+
 - name: The static gateway
   when: opn_up_static | bool and not opn_up_same | bool
   block:
@@ -146,6 +161,33 @@
           The firewall didn't take the gateway {{ funhau5_input.segment.gateway }} (answer {{ opn_status }}):
           {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}. Nothing was changed.
       when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+- name: The default gateway must still be the firewall's own
+  when: funhau5_input.segment.role == 'honeypot_uplink'
+  block:
+    - name: Ask OPNsense for its gateways, as saved now
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: routing/settings/search_gateway
+
+    # "defaultgw" is true for the one OPNsense would use, not for the setting.
+    - name: Keep the default one
+      ansible.builtin.set_fact:
+        opn_up_default: >-
+          {{ opn_json.rows | default([]) | selectattr('defaultgw', 'defined') | selectattr('defaultgw')
+          | selectattr('ipprotocol', 'defined') | selectattr('ipprotocol', 'equalto', 'inet')
+          | map(attribute='gateway', default='') | first | default('none', true) }}
+
+    - name: Undo the gateway if it isn't
+      ansible.builtin.include_tasks: _gateway_undo.yml
+      when: opn_up_default != opn_own_gw and opn_up_static | bool and not opn_up_same | bool
+
+    - name: Stop if it isn't
+      ansible.builtin.fail:
+        msg: >-
+          With this change the firewall's default gateway would be {{ opn_up_default }}, not {{ opn_own_gw }},
+          and it couldn't reach the main server any more. Nothing was applied: {{ opn_up_base }} stays as it was.
+      when: opn_up_default != opn_own_gw
 
 - name: Change the address
   when: not opn_up_same | bool
@@ -171,32 +213,8 @@
 
     # Nothing is applied yet: put the saved gateway back as it was, too.
     - name: Undo the gateway if the address was refused
+      ansible.builtin.include_tasks: _gateway_undo.yml
       when: not opn_up_taken | bool and opn_up_static | bool
-      block:
-        - name: Put the old one back
-          ansible.builtin.include_tasks: _gateway.yml
-          vars:
-            opn_gwy_uuid: "{{ opn_up_gw_rows[0].uuid }}"
-            opn_gwy_address: "{{ opn_up_gw_rows[0].gateway }}"
-          when: opn_up_gw_rows | length > 0
-
-        - name: Find the new one
-          ansible.builtin.include_tasks: _api.yml
-          vars:
-            opn_path: routing/settings/search_gateway
-          when: opn_up_gw_rows | length == 0
-
-        - name: Remove it
-          ansible.builtin.include_tasks: _api.yml
-          vars:
-            opn_path: "routing/settings/del_gateway/{{ opn_up_new.uuid }}"
-            opn_method: POST
-            opn_body: {}
-          loop: "{{ opn_json.rows | default([]) | selectattr('name', 'defined') | selectattr('name', 'equalto', opn_up_gw) | list }}"
-          loop_control:
-            loop_var: opn_up_new
-            label: "{{ opn_up_new.name }}"
-          when: opn_up_gw_rows | length == 0
 
     - name: Stop if OPNsense didn't take the address
       ansible.builtin.fail:

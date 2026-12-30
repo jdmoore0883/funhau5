@@ -1,0 +1,34 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by set_uplink): put the WAN's saved
+# static gateway back as it was: the old address, or no gateway if there was
+# none. Nothing is applied yet, so nothing is here either.
+# In: opn_up_gw_rows (the gateway before the change, or none), opn_up_gw,
+#     and what _gateway.yml needs.
+
+- name: Put the old one back
+  ansible.builtin.include_tasks: _gateway.yml
+  vars:
+    opn_gwy_uuid: "{{ opn_up_gw_rows[0].uuid }}"
+    opn_gwy_address: "{{ opn_up_gw_rows[0].gateway }}"
+  when: opn_up_gw_rows | length > 0
+
+- name: Find the new one
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: routing/settings/search_gateway
+  when: opn_up_gw_rows | length == 0
+
+- name: Remove it
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: "routing/settings/del_gateway/{{ opn_up_new.uuid }}"
+    opn_method: POST
+    opn_body: {}
+  loop: "{{ opn_json.rows | default([]) | selectattr('name', 'defined') | selectattr('name', 'equalto', opn_up_gw) | list }}"
+  loop_control:
+    loop_var: opn_up_new
+    label: "{{ opn_up_new.name }}"
+  when: opn_up_gw_rows | length == 0

@@ -1,0 +1,63 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Helper (not an entry point, called by set_uplink): make sure the firewall's
+# own gateway, WAN_STATIC (the gatekeeper), is in OPNsense's gateway model.
+# OPNsense reads the older <gateways> section only while the model is empty:
+# the first gateway added to the model hides everything in the older section.
+# A firewall built before config.xml.j2 wrote it into the model has it in the
+# older section only, so it is added here first. Saved, not applied: it is the
+# default gateway already.
+# In:  opn_json (the answer of routing/settings/search_gateway).
+# Out: opn_own_gw (its address), opn_own_added.
+#
+# The list shows the gateways of whichever place OPNsense reads; one of the
+# older section has its name as its uuid. Its address comes from there too:
+# the core gives the uplink's gateway to build only.
+
+- name: Find the firewall's own gateway
+  ansible.builtin.set_fact:
+    opn_own_gw: >-
+      {{ opn_json.rows | default([]) | selectattr('name', 'defined') | selectattr('name', 'equalto', 'WAN_STATIC')
+      | map(attribute='gateway', default='') | first | default('', true) }}
+
+- name: Is the firewall's own gateway in the model?
+  ansible.builtin.set_fact:
+    opn_own_added: >-
+      {{ opn_json.rows | default([]) | selectattr('name', 'defined') | selectattr('name', 'equalto', 'WAN_STATIC')
+      | selectattr('uuid', 'defined') | selectattr('uuid', 'match', '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
+      | list | length == 0 }}
+
+- name: Add it
+  when: opn_own_added | bool
+  block:
+    - name: Stop if it isn't there at all
+      ansible.builtin.fail:
+        msg: "The firewall doesn't list its own gateway, WAN_STATIC. Nothing was changed."
+      when: opn_own_gw is not match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+
+    - name: "Save the gateway WAN_STATIC ({{ opn_own_gw }})"
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: routing/settings/add_gateway
+        opn_method: POST
+        opn_body:
+          gateway_item:
+            disabled: "0"
+            name: WAN_STATIC
+            descr: "Funhau5: the gatekeeper, over the transit link"
+            interface: wan
+            ipprotocol: inet
+            gateway: "{{ opn_own_gw }}"
+            defaultgw: "1"
+            priority: "200"
+            weight: "1"
+            monitor_disable: "1"
+
+    - name: Stop if OPNsense didn't take it
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take its own gateway {{ opn_own_gw }} (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}. Nothing was changed.
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'

@@ -109,20 +109,6 @@
     </opt1>
 {% endif %}
   </interfaces>
-  <gateways>
-    <gateway_item uuid="{{ (opn_seed ~ '-gateway') | to_uuid }}">
-      <disabled>0</disabled>
-      <name>WAN_STATIC</name>
-      <descr>Funhau5: the gatekeeper, over the transit link</descr>
-      <interface>wan</interface>
-      <ipprotocol>inet</ipprotocol>
-      <gateway>{{ opn_uplink.gateway }}</gateway>
-      <defaultgw>1</defaultgw>
-      <priority>200</priority>
-      <weight>1</weight>
-      <monitor_disable>1</monitor_disable>
-    </gateway_item>
-  </gateways>
   <unbound>
     <enable>1</enable>
   </unbound>
@@ -147,6 +133,23 @@
     <prv>{{ opn_cert.results[1].content }}</prv>
   </cert>
   <OPNsense>
+{#- In the gateway model, never in the older <gateways> section: OPNsense
+    stops reading that one as soon as the model holds a gateway, as it does
+    once WAN 2 is static, and would then lose this default gateway. #}
+    <Gateways version="1.0.0">
+      <gateway_item uuid="{{ (opn_seed ~ '-gateway') | to_uuid }}">
+        <disabled>0</disabled>
+        <name>WAN_STATIC</name>
+        <descr>Funhau5: the gatekeeper, over the transit link</descr>
+        <interface>wan</interface>
+        <ipprotocol>inet</ipprotocol>
+        <gateway>{{ opn_uplink.gateway }}</gateway>
+        <defaultgw>1</defaultgw>
+        <priority>200</priority>
+        <weight>1</weight>
+        <monitor_disable>1</monitor_disable>
+      </gateway_item>
+    </Gateways>
     <Firewall>
       <Filter>
         <rules>

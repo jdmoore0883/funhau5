@@ -4,10 +4,16 @@
     Not rendered: nothing in the guest names the project.
     iperf 2's server, IPv4 only (bound to 0.0.0.0), CSV reports through the
     filter into its log. Its own messages (stderr) go to the journal. If
-    either side stops, the other ends too and systemd starts both again. #}
+    the server stops, the filter reads what is left and ends. If the filter
+    stops, the server wouldn't notice, so the script ends itself (kill $$).
+    Either way the service ends, and systemd starts both again. #}
 
 # iperf 2 server: one log line per stream.
 stdbuf -oL /usr/bin/iperf --server --bind 0.0.0.0 --port {{ item.port }} --reportstyle C \
-	| jq --unbuffered --compact-output --raw-input --argjson port {{ item.port }} \
-		--from-file {{ ipf_lib_dir }}/{{ item.filter }} \
-	>> {{ item.log }}
+	| {
+		jq --unbuffered --compact-output --raw-input --argjson port {{ item.port }} \
+			--arg self {{ funhau5_input.guest.address }} \
+			--from-file {{ ipf_lib_dir }}/{{ item.filter }} \
+			>> {{ item.log }}
+		kill $$
+	}

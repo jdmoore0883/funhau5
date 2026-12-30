@@ -3,19 +3,21 @@
     Not rendered: nothing in the guest names the project.
     One server and its filter, under one unprivileged user, with a memory
     limit for both (iperf3 3.18 is open to resource exhaustion) and a
-    restart whenever either stops. -#}
+    restart a second after either stops, however often: a visitor can crash
+    iperf 2, and systemd's start limit would then leave it down. -#}
 
 [Unit]
 Description={{ item.description }}
 After=network-online.target nftables.service
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/bin/sh {{ ipf_lib_dir }}/{{ item.script }}
 User={{ ipf_user }}
 Group={{ ipf_user }}
 Restart=always
-RestartSec=5
+RestartSec=1
 MemoryMax={{ ipf_memory_max }}
 MemorySwapMax=0
 TasksMax={{ ipf_tasks_max }}

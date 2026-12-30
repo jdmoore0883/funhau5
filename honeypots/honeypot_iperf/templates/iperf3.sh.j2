@@ -3,8 +3,10 @@
     Copyright (C) 2026 jdmoore0883
     Not rendered: nothing in the guest names the project.
     iperf3's server, IPv4 only, one JSON report per test through the filter
-    into its log. Its own messages (stderr) go to the journal. If either
-    side stops, the other ends too and systemd starts both again. #}
+    into its log. Its own messages (stderr) go to the journal. If the
+    server stops, the filter reads what is left and ends. If the filter
+    stops, the server wouldn't notice, so the script ends itself (kill $$).
+    Either way the service ends, and systemd starts both again. #}
 
 # iperf3 server: one log line per test.
 stdbuf -oL /usr/bin/iperf3 --server --version4 --bind 0.0.0.0 --port {{ item.port }} \
@@ -12,6 +14,9 @@ stdbuf -oL /usr/bin/iperf3 --server --version4 --bind 0.0.0.0 --port {{ item.por
 	--rcv-timeout {{ ipf3_rcv_timeout_ms }} --snd-timeout {{ ipf3_snd_timeout_ms }} \
 	--idle-timeout {{ ipf3_idle_timeout }}{% if ipf3_bitrate_limit | string | length > 0 %} \
 	--server-bitrate-limit {{ ipf3_bitrate_limit }}{% endif %} \
-	| jq --unbuffered --compact-output --argjson port {{ item.port }} \
-		--from-file {{ ipf_lib_dir }}/{{ item.filter }} \
-	>> {{ item.log }}
+	| {
+		jq --unbuffered --compact-output --argjson port {{ item.port }} \
+			--from-file {{ ipf_lib_dir }}/{{ item.filter }} \
+			>> {{ item.log }}
+		kill $$
+	}

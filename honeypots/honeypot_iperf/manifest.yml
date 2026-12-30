@@ -16,7 +16,7 @@ description: >-
   client asked for, and how much data went each way. Clients can ask it to
   send (reverse tests), so it uses upload bandwidth: keep its interface cap
   well under the upload speed.
-version: 0.1.2
+version: 0.1.3
 entry_points: [build]
 
 # Its own ports on WAN 2, each forwarded to the same port on the guest. It

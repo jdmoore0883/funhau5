@@ -21,7 +21,7 @@
 #      one account, no forwarding);
 #   5. a last step, a few seconds after this entry point ends, removes
 #      Python (if the build added it), the build key and the package lists,
-#      and restarts the SSH server with its new settings (it stays, for the
+#      empties the system journal, and restarts the SSH server with its new settings (it stays, for the
 #      log stream).
 # Results: out/results.yml (detail, version: the two packages' versions; no
 # requests).
@@ -289,8 +289,10 @@
 
 # The build key and Python go a few seconds after this entry point ends
 # (this connection needs them until then); the SSH server then restarts
-# with the settings above, as a plain service on its own port. The core
-# waits until the build key is refused before it closes the build window.
+# with the settings above, as a plain service on its own port. The system
+# journal is emptied too (it holds the build, and the guest's name in
+# Proxmox), before that restart: once the build key is refused, it is done.
+# The core waits until the build key is refused before it closes the build window.
 - name: Remove the build key and Python, restart SSH, shortly after the build
   ansible.builtin.command:
     argv:
@@ -307,6 +309,7 @@
         apt-get autoremove -y -q --purge;
         apt-get clean;
         rm -rf /var/lib/apt/lists/*;
+        journalctl --rotate --vacuum-size=1K;
         systemctl disable --now ssh.socket 2>/dev/null;
         systemctl enable ssh.service;
         systemctl restart ssh.service

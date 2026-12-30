@@ -11,6 +11,11 @@
 # funhau5_input.guest: address, user, key_file (a file's name in in/).
 # The guest's host key is accepted the first time and kept in the handover
 # folder, so it lasts for this run only.
+#
+# Nothing in a guest may name the project, or the guest's name in Proxmox:
+# Ansible doesn't log its tasks in the guest's journal, the SSH host keys'
+# comments (Proxmox writes its name for the guest there) get the guest's own
+# hostname, and a build that leaves the project's name behind fails.
 
 - name: Funhau5 honeypot module, the guest
   hosts: localhost
@@ -26,6 +31,7 @@
           - funhau5_input.guest.address | default('') is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
           - funhau5_input.guest.user | default('') is match('^[a-z_][a-z0-9_-]{0,31}$')
           - funhau5_input.guest.key_file | default('') is match('^[A-Za-z0-9._-]+$')
+          - funhau5_input.guest.hostname | default('') is match('^[A-Za-z0-9][A-Za-z0-9-]{0,62}$')
         fail_msg: Start module entry points with funhau5-module-run, with the guest in the input.
         quiet: true
 
@@ -39,13 +45,45 @@
           -o UserKnownHostsFile={{ funhau5_handover }}/home/known_hosts -o StrictHostKeyChecking=accept-new
           -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
         ansible_python_interpreter: /usr/bin/python3
+        ansible_no_target_syslog: true
 
 - name: Funhau5 honeypot module
   hosts: guest
   gather_facts: false
 
   tasks:
+    # The keys themselves stay. "raw": Python may not be there yet.
+    - name: The guest's own hostname in its SSH host keys' comments
+      ansible.builtin.raw: >-
+        for key in /etc/ssh/ssh_host_*_key; do
+        ssh-keygen -q -c -P '' -C 'root@{{ funhau5_input.guest.hostname }}' -f "$key" || exit 1; done
+      changed_when: true
+      when: funhau5_entry_point == 'build'
+
     - name: "Run the entry point: {{ funhau5_module }} {{ funhau5_entry_point }}"
       ansible.builtin.include_role:
         name: "{{ funhau5_module }}"
         tasks_from: "{{ funhau5_entry_point }}"
+
+    # Before the guest's clean backup is made: files (names and contents)
+    # and the system journal. /run and /tmp are gone at its next start.
+    - name: Look for the project's name in the guest
+      ansible.builtin.shell:
+        cmd: |
+          set -- /etc /usr /var /root /home /opt /srv
+          find "$@" -xdev -iname '*funhau5*'
+          grep -rils funhau5 "$@"
+          if journalctl --no-pager --quiet --output=cat | grep -qi funhau5; then
+            echo 'the system journal'
+          fi
+          exit 0
+      register: hr_named
+      changed_when: false
+      when: funhau5_entry_point == 'build'
+
+    - name: Stop if it is there
+      ansible.builtin.fail:
+        msg: >-
+          The build left the project's name in the guest:
+          {{ hr_named.stdout_lines | unique | join(', ') | truncate(400) }}
+      when: funhau5_entry_point == 'build' and hr_named.stdout_lines | length > 0

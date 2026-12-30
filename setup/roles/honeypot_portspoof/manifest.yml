@@ -14,7 +14,7 @@ description: >-
   Answers on every TCP port with a made-up service banner, so port scans of
   WAN 2 find thousands of open services. Logs each probe: time, source
   address and port.
-version: 0.1.0
+version: 0.1.1
 entry_points: [build]
 
 # Offers to take WAN 2's catch-all: every TCP port no other honeypot uses,

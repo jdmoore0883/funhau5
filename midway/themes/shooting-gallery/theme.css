@@ -68,6 +68,8 @@
   --warn-bg: rgb(196 128 20 / 16%);
   --error: #b0281f;
   --error-bg: rgb(176 40 31 / 11%);
+  --busy: #2a6aa8;
+  --busy-bg: rgb(42 106 168 / 9%);
   --idle-bg: #e2d1b2;
 
   /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). Cactus green, rust red */

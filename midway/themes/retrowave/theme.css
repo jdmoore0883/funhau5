@@ -65,6 +65,8 @@
   --warn-bg: rgb(255 166 77 / 15%);
   --error: #ff5468;
   --error-bg: rgb(255 84 104 / 15%);
+  --busy: #6cb2ff;
+  --busy-bg: rgb(108 178 255 / 14%);
   --idle-bg: #2b1b53;
 
   /* WAN addresses: WAN 1 (management), WAN 2 (honeypots). Neon terminal green, laser red */

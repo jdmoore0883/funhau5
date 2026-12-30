@@ -3,7 +3,7 @@
 {%- set live = job.state in ('queued', 'running') %}
 <div class="panel"{% if live %} hx-get="{{ url_for('main.job_part', job_id=job.id) }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   <dl class="facts">
-    <dt>State</dt><dd><span class="pill pill-{{ job.state }}">{{ job.state }}</span></dd>
+    <dt>State</dt><dd><span class="pill pill-{{ 'busy' if job.state == 'running' else job.state }}">{{ job.state }}</span></dd>
     <dt>Message</dt><dd>{{ job.message or '' }}</dd>
     <dt>Asked for</dt><dd class="num">{{ job.created | clock }} by {{ job.requested_by }}</dd>
     <dt>Started</dt><dd class="num">{{ job.started | clock }}</dd>

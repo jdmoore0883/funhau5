@@ -511,6 +511,12 @@ a:hover {
   color: var(--ok, #6fddbe);
 }
 
+/* A job or setup section at work: blue, unlike a honeypot that's up (green). */
+.pill-busy {
+  background: var(--busy-bg, rgb(108 178 255 / 14%));
+  color: var(--busy, #6cb2ff);
+}
+
 .pill-pending,
 .pill-building,
 .pill-queued {

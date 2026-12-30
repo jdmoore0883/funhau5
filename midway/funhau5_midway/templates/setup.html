@@ -26,7 +26,7 @@
       <thead><tr><th>#</th><th>Section</th><th>State</th><th>Failed tries</th><th>Last message</th><th>Updated</th><th>Job</th></tr></thead>
       <tbody>
         {%- for step in steps %}
-        {%- set pill = {'waiting': 'queued'}.get(step.state, step.state) %}
+        {%- set pill = {'waiting': 'queued', 'running': 'busy'}.get(step.state, step.state) %}
         <tr>
           <td class="num">{{ step.position }}</td>
           <td>{{ names.get(step.section, step.section) }}</td>

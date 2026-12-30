@@ -358,7 +358,7 @@
   notify: Restart ssh
 
 # The Debian template starts sshd through ssh.socket, which holds *:22, so
-# sshd can't bind the ListenAddress above. An sshd the socket started keeps
+# sshd can't open the port itself. An sshd the socket started keeps
 # running on the socket's listener, so it is restarted to open its own. All in
 # one command, so this connection never falls between the steps.
 - name: SSH as a plain service, not socket-activated

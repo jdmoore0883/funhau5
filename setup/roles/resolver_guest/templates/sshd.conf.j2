@@ -4,7 +4,10 @@
 # Written by Funhau5 Stage 2; rewritten on every run.
 # Only the main server logs in here, with its keys: as {{ resolver_user }} (setup), and
 # as {{ resolver_stream_user }} (the log stream: its key runs one command, nothing else).
-ListenAddress {{ resolver_address }}
+#
+# Every IPv4 address, not only {{ resolver_address }}: at boot sshd can start before
+# the network has that address, and then it fails and stays down.
+AddressFamily inet
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no

@@ -46,7 +46,7 @@ DEFAULTS = {
     "HOST_DIR": "/var/lib/funhau5/host",
     "SOURCE_URL": "https://github.com/jdmoore0883/funhau5",
     # The installed release, as setup and updates write it (on dev with the
-    # commit: 0.1.0-dev+9dd7c62), shown in the footer.
+    # commit: 0.2.0-dev+9dd7c62), shown in the footer.
     "VERSION_FILE": "/etc/funhau5/version",
     # nginx in front: trust one X-Forwarded-For hop for the logged address.
     "BEHIND_PROXY": "yes",

@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The iperf module's own settings (inside the guest). Names are neutral:
+# nothing calls itself Funhau5 in there; iperf may keep its own name.
+
+# Packages it keeps (Debian's own iperf and iperf3), and the ones it removes.
+ipf_packages: [iperf, iperf3, jq, nftables, logrotate, openssh-server]
+ipf_remove_packages: [postfix]
+
+# The user both servers run as (no login, no home).
+ipf_user: iperf
+
+# Where the run scripts and filters go, and the logs.
+ipf_lib_dir: /usr/local/lib/iperf
+ipf_log_dir: /var/log/iperf
+
+# The two servers: service name, port, run script, filter, log file. The
+# log files are the manifest's, in its order.
+ipf_servers:
+  - name: iperf2d
+    description: iperf 2 server
+    port: 5001
+    script: iperf.sh
+    filter: iperf.jq
+    log: "{{ ipf_log_dir }}/iperf.log"
+  - name: iperf3d
+    description: iperf3 server
+    port: 5201
+    script: iperf3.sh
+    filter: iperf3.jq
+    log: "{{ ipf_log_dir }}/iperf3.log"
+ipf_logs: "{{ ipf_servers | map(attribute='log') | list }}"
+
+# iperf3: how long a test may go without data (ms), and after how long an
+# idle server restarts (s). A client still sets its own test length (up to
+# a day): iperf3 3.18 has no server-side limit for it.
+ipf3_rcv_timeout_ms: 30000
+ipf3_snd_timeout_ms: 30000
+ipf3_idle_timeout: 300
+# iperf3 aborts any test above this rate (e.g. "20M"; bits per second,
+# averaged over 5 s). Empty: no limit. iperf 2 has no such option.
+ipf3_bitrate_limit: ""
+
+# Each service's limits: memory (the whole service: server and filter),
+# tasks (iperf 2 starts a thread per stream), open files.
+ipf_memory_max: 96M
+ipf_tasks_max: 64
+ipf_nofile: 1024
+
+# How long the logs are kept here (weeks); the main server streams them live.
+ipf_log_weeks: 8
+# The log stream's account: its home (the core picks the name).
+ipf_stream_home: /var/lib/monitor

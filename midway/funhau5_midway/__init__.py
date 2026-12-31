@@ -14,7 +14,7 @@ from . import auth, db, filters, views
 from . import settings as settings_mod
 from .backend import make_backend
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.2.0.dev0"
 
 log = logging.getLogger("funhau5")
 _VERSION = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")

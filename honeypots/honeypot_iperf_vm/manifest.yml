@@ -1,0 +1,79 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Manifest of the iperf honeypot module for a VM: what the core needs to know
+# without knowing iperf (module-contract.md). The core creates the guest and
+# its segment; the module's build entry point sets it up from the inside.
+# honeypot_iperf is the same honeypot in a container: only the guest differs.
+
+name: honeypot_iperf_vm
+kind: honeypot
+title: iperf speed test (VM)
+# Shown on the honeypot's page in the Midway (plain text, at most 600 characters).
+description: >-
+  A speed test server left open, in a VM of its own: iperf 2 on TCP port 5001
+  and iperf3 on TCP port 5201. Logs one line per test: time, source address and
+  port, what the client asked for, and how much data went each way. Clients can
+  ask it to send (reverse tests), so it uses upload bandwidth: keep its
+  interface cap well under the upload speed. The container version uses the same
+  ports: to run both at once, give one of them other ports on WAN 2.
+version: 0.1.0
+entry_points: [build]
+
+# Its own ports on WAN 2, each forwarded to the same port on the guest. It
+# doesn't offer to take the catch-all.
+forwards:
+  - {name: iperf, protocol: tcp, port: 5001}
+  - {name: iperf3, protocol: tcp, port: 5201}
+
+# The guest the core creates (guests.md): a VM from an image the core knows
+# and checks itself (Debian 13's cloud image), on the processors listed.
+# Memory: the build needs more than 256 MB.
+guest:
+  type: vm
+  image: debian-13-cloud
+  arch: [amd64]
+  cores: 1
+  memory: 512
+  disk_gb: 4
+  # Its name in Proxmox (the user may change it at create); never seen inside.
+  default_name: pr4x1n05c0p3
+  # The hostname inside is picked from these (no trace of the project).
+  hostnames: [speedtest, perf01, netperf, nettest, bench01, lab-perf]
+  # Its NIC's vendor OUIs, fitting a small server (plus three random bytes).
+  ouis: ["00:25:90", "0C:C4:7A", "B8:CA:3A", "D0:94:66"]
+
+# What its build needs: the internet (out through WAN 2) for packages; how
+# long the core lets it run (seconds).
+build:
+  internet: true
+  timeout: 900
+
+# Once built: no internet. Private and internal ranges (bogons) are always
+# blocked, whatever it says.
+internet: false
+
+# The log files the main server streams (in this order). The guest filters
+# each server's output into one JSON object per test (time, src, sport,
+# port, detail), so per-second reports never reach the core.
+logs:
+  - path: /var/log/iperf/iperf.log
+    format:
+      type: json
+      time: epoch
+      fields: {time: time, src: src, sport: sport, port: port, detail: detail}
+  - path: /var/log/iperf/iperf3.log
+    format:
+      type: json
+      time: epoch
+      fields: {time: time, src: src, sport: sport, port: port, detail: detail}
+ssh_server: openssh
+ssh_port: 22
+
+# Health check, run by the core from the main server once the guest is up:
+# both ports accept a connection. Neither server speaks first.
+health:
+  tcp_ports: [5001, 5201]
+  banners: 0
+  timeout: 5

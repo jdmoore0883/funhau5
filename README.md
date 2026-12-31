@@ -188,7 +188,7 @@ Ideas in the wings, in no particular order (ideas, not promises):
 - 🃏 **Portspoof**, the catch-all on every port you forward to Funhau5, built
   and started by the setup.
 - 🎠 **The honeypot catalogue**, with its first act: an open iperf speed
-  test server.
+  test server, as a container or a VM.
 - 🔦 **Log exports** to your SIEM or syslog server, plain or over TLS.
 - 🔑 **One `ringmaster` login** for everything, changed from the Midway.
 
@@ -259,7 +259,7 @@ the Proxmox host: that's `root`, with the host's own password.
 ### Known limitations
 
 - Releases aren't signed yet.
-- Honeypots are containers only; VM honeypots are coming.
+- VM honeypots need an Intel or AMD host (amd64).
 - Each honeypot has a bandwidth cap; the finer upload limits are saved but not
   applied yet.
 - ICMP (ping) to The Funhau5 is blocked for now, not answered.

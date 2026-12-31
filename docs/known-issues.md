@@ -14,7 +14,7 @@ this is the full list for this build.
 
 ## Honeypots
 
-- **Containers only.** VM honeypots are coming.
+- **VM honeypots need an Intel or AMD host** (amd64), not an ARM one.
 - **Bandwidth caps only.** Each honeypot has a bandwidth cap; the finer upload
   limits are saved but not applied yet. Visitors can ask iperf to send, so its
   cap is all that keeps them from filling your upload: set it well under your

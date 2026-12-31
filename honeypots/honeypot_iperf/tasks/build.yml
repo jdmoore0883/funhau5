@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 jdmoore0883
 #
-# Entry point build: sets the two iperf servers up inside a fresh guest,
+# Entry point build: sets the two iperf servers up inside a fresh container,
 # over SSH as root with the one-time build key (the runner's play on host
 # "guest"). The guest is in its build window: out through WAN 2, DNS through
 # the firewall's redirect. In order:
@@ -21,8 +21,8 @@
 #      one account, no forwarding);
 #   5. a last step, a few seconds after this entry point ends, removes
 #      Python (if the build added it), the build key and the package lists,
-#      empties the system journal, and restarts the SSH server with its new settings (it stays, for the
-#      log stream).
+#      empties the system journal, and restarts the SSH server with its new
+#      settings (it stays, for the log stream).
 # Results: out/results.yml (detail, version: the two packages' versions; no
 # requests).
 

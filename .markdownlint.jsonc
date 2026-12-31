@@ -1,4 +1,6 @@
 {
   // Paragraphs and list items stay on one line; no line-length limit.
-  "MD013": false
+  "MD013": false,
+  // The changelog repeats "Added", "Changed"… under each release.
+  "MD024": { "siblings_only": true }
 }

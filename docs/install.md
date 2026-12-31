@@ -192,8 +192,8 @@ build and sets up again only what changed.
 
 On the `dev` channel, a new build is any new commit on the `dev` branch.
 The setup page shows the version with its commit, such as
-`0.1.0-dev (9dd7c62)`, and links to what changed on GitHub; the footer shows
-the same build as `0.1.0-dev+9dd7c62`.
+`0.2.0-dev (9dd7c62)`, and links to what changed on GitHub; the footer shows
+the same build as `0.2.0-dev+9dd7c62`.
 
 ## Uninstalling
 

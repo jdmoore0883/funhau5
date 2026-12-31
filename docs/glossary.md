@@ -27,7 +27,8 @@ A, `3` is E, `1` is I or L, `0` is O, `5` is S, `7` is T).
 | **`p4ch1nk0`** (pachinko) | The firewall (OPNsense) in front of the honeypots, on the honeypot address (WAN 2). | A Japanese arcade game: balls fall through a field of pins and only a few reach the gate, like packets through a firewall's rules. |
 | **`0r4c13`** (oracle) | The resolver: answers the honeypots' DNS, and tells them the time. | The seer of ancient Greece. Whatever you ask, it answers, and this one remembers every question. |
 | **`h4ll0fm1rr0r5`** (hall of mirrors) | Portspoof, the catch-all honeypot. | A room of mirrors where you can't tell the real door from its reflections. Here every TCP port looks open, and none of the services are real. |
-| **`z037r0p3`** (zoetrope) | The iperf honeypot, from the catalogue. | A spinning drum with pictures inside that seem to move. It can spin as fast as you like and still go nowhere, like a speed test against a honeypot. |
+| **`z037r0p3`** (zoetrope) | The iperf honeypot as a container, from the catalogue. | A spinning drum with pictures inside that seem to move. It can spin as fast as you like and still go nowhere, like a speed test against a honeypot. |
+| **`pr4x1n05c0p3`** (praxinoscope) | The iperf honeypot as a VM, from the catalogue. | The zoetrope's successor: mirrors in place of slits, for a clearer picture. The same act on a bigger machine. |
 
 ## The addresses
 
@@ -75,7 +76,7 @@ the show away.
 | **`dnslog`** | The resolver | Writes the log of lookups. |
 | **`monitor`** | The resolver and every honeypot | Hands the logs to the main server. |
 | **`netsvc`** | Portspoof | Runs Portspoof. |
-| **`iperf`** | The iperf honeypot | Runs the iperf servers. |
+| **`iperf`** | The iperf honeypots | Runs the iperf servers. |
 
 ## Behind the curtain: background tasks
 

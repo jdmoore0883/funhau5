@@ -3,8 +3,30 @@
 Every release of The Funhau5, newest first. Versions follow
 [Semantic Versioning](https://semver.org/). The `dev` channel has no
 numbered releases: it's always the latest push to the `dev` branch
-(`0.1.0-dev`, shown with its commit, such as `0.1.0-dev+9dd7c62`), and can
+(`0.2.0-dev`, shown with its commit, such as `0.2.0-dev+9dd7c62`), and can
 change anything.
+
+## 0.2.0-dev
+
+### Added
+
+- **VM honeypots**, beside the containers: a honeypot module can ask for a
+  Debian VM. They need an Intel or AMD host.
+- **The iperf speed test server as a VM**, in the catalogue. It and the
+  container version are the same honeypot in two kinds of guest.
+- **The right time for every honeypot**, with or without internet access: all
+  their time requests (NTP) go to the resolver, which answers them itself.
+
+### Changed
+
+- **Blocking a honeypot's internet access** no longer ends its open
+  connections: it can't start new ones. To cut one off now, disable the
+  honeypot.
+- **The firewall has room for full port scans**: up to 500,000 connections at
+  once, and closed ones are dropped sooner. New installs only; on an older one,
+  set both in OPNsense, under Firewall, Settings, Advanced (Firewall Maximum
+  States: 500000; Firewall Optimization: aggressive).
+- **The iperf honeypot** is now called "iperf speed test (container)".
 
 ## 0.1.0-dev
 

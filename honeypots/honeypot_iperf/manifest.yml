@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 jdmoore0883
 #
-# Manifest of the iperf honeypot module: what the core needs to know without
-# knowing iperf (module-contract.md). The core creates the guest and its
-# segment; the module's build entry point sets it up from the inside.
+# Manifest of the iperf honeypot module for a container: what the core needs to
+# know without knowing iperf (module-contract.md). The core creates the guest and
+# its segment; the module's build entry point sets it up from the inside.
+# honeypot_iperf_vm is the same honeypot in a VM: only the guest differs.
 
 name: honeypot_iperf
 kind: honeypot
-title: iperf speed test
+title: iperf speed test (container)
 # Shown on the honeypot's page in the Midway (plain text, at most 600 characters).
 description: >-
   A speed test server left open: iperf 2 on TCP port 5001 and iperf3 on TCP
@@ -16,7 +17,7 @@ description: >-
   client asked for, and how much data went each way. Clients can ask it to
   send (reverse tests), so it uses upload bandwidth: keep its interface cap
   well under the upload speed.
-version: 0.1.3
+version: 0.1.4
 entry_points: [build]
 
 # Its own ports on WAN 2, each forwarded to the same port on the guest. It
@@ -26,7 +27,7 @@ forwards:
   - {name: iperf3, protocol: tcp, port: 5201}
 
 # The guest the core creates (guests.md): an unprivileged container from
-# Proxmox's Debian 13 standard template. Resources are a first guess.
+# Proxmox's Debian 13 standard template.
 guest:
   type: lxc
   template: debian-13-standard

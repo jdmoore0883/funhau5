@@ -99,7 +99,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-readonly STAGE1_VERSION="0.1.0-dev"
+readonly STAGE1_VERSION="0.2.0-dev"
 readonly CHANNEL="dev"
 # What this install fetches (T-083): this release's tag in the public repo;
 # on dev, which has no tags (T-099), the dev branch's newest commit, asked

@@ -35,6 +35,7 @@ systemd starts it again (with a delay).
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -43,7 +44,8 @@ READ_SIZE = 65536
 # A new raw file after this many bytes, so the parser can delete what it
 # has read.
 ROLL_BYTES = 4 * 1024 * 1024
-# The state is written at most this often (and when the stream ends).
+# The state is written at most this often, and this long after the last bytes
+# at the latest (or when the stream ends).
 COMMIT_SECONDS = 1.0
 HEADER_MAX = 64
 HEADER = re.compile(rb"^(0|[1-9][0-9]{0,17}) (0|[1-9][0-9]{0,17})\n$")
@@ -214,11 +216,30 @@ def start_position(state, ino, offset):
     return state
 
 
-def pump(stream, fd, state, raw, state_path, clock=time.monotonic):
+def wait_ready(stream, timeout):
+    """True once there is something to read (or the end), False after timeout.
+
+    Only for an unbuffered stream: select doesn't see what a buffer holds.
+    """
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError):
+        return True  # not a real file: a read never waits
+    return bool(select.select([fd], [], [], timeout)[0])
+
+
+def pump(stream, fd, state, raw, state_path, clock=time.monotonic, wait=wait_ready):
     """Copies bytes until the stream ends; returns the last state written."""
     last_commit = clock()
     dirty = False
     while True:
+        # Bytes not in the state yet: don't let them wait for the next ones.
+        if dirty and not wait(stream, max(0.0, last_commit + COMMIT_SECONDS - clock())):
+            os.fsync(fd)
+            write_state(state_path, state)
+            dirty = False
+            last_commit = clock()
+            continue
         chunk = stream.read1(READ_SIZE) if hasattr(stream, "read1") else stream.read(READ_SIZE)
         if not chunk:
             break
@@ -255,9 +276,12 @@ def run(cfg, popen=subprocess.Popen):
     request = f"{cfg['index']} {state['ino']} {state['offset']}"
     if cfg.get("local"):
         env = {"PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": request}
-        proc = popen([cfg["local"]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env)
+        argv = [cfg["local"]]
     else:
-        proc = popen(ssh_command(cfg, request), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        env = None
+        argv = ssh_command(cfg, request)
+    # Unbuffered, for wait_ready.
+    proc = popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env, bufsize=0)
     try:
         header = read_header(proc.stdout)
         if header is None:

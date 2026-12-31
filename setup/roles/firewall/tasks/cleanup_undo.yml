@@ -113,6 +113,11 @@
       loop:
         - "{{ firewall_lan1_networkd }}"
         - "{{ firewall_lan1_ifupdown }}"
+        - "{{ firewall_wait_online }}"
+
+    - name: Load the units without them
+      ansible.builtin.systemd_service:
+        daemon_reload: true
 
     - name: Remove the NIC this run added
       ansible.builtin.include_tasks: pve.yml

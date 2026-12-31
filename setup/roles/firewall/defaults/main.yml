@@ -105,6 +105,9 @@ firewall_lan1_comment: Funhau5 LAN 1
 firewall_lan1_table: 203
 firewall_lan1_networkd: /etc/systemd/network/20-funhau5-lan1.network
 firewall_lan1_ifupdown: /etc/network/interfaces.d/funhau5-lan1
+# The main server counts as online with any one card up: the back gate,
+# closed, unplugs the first one.
+firewall_wait_online: /etc/systemd/system/systemd-networkd-wait-online.service.d/20-funhau5.conf
 
 # The transit link between the gatekeeper and the firewall (T-071): a bridge
 # with no host address. The firewall's uplink: its API, its own traffic

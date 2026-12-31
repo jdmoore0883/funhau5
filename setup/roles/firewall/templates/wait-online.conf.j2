@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2 (the firewall section); rewritten on every run.
+# Online means any card has an address, not the first one in particular: a
+# closed back gate keeps that one unplugged, and nginx, RDP and the log
+# streams would wait two minutes for it at every start. Read after netplan's
+# own 10-netplan.conf, which names the first card.
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --operational-state=routable

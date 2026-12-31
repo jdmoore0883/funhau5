@@ -133,6 +133,31 @@
       register: fw_lan1_file_ifupdown
       when: fw_networkd.stdout != 'active'
 
+    - name: Don't wait for the first NIC at start (systemd-networkd)
+      when: fw_networkd.stdout == 'active'
+      block:
+        - name: Make the folder for the wait's settings
+          ansible.builtin.file:
+            path: "{{ firewall_wait_online | dirname }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Write the wait's settings
+          ansible.builtin.template:
+            src: wait-online.conf.j2
+            dest: "{{ firewall_wait_online }}"
+            owner: root
+            group: root
+            mode: "0644"
+          register: fw_wait_online
+
+        - name: Load the wait's settings
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: fw_wait_online is changed
+
     - name: Look at the NIC's addresses
       ansible.builtin.command:
         argv: [ip, -4, -o, addr, show, dev, "{{ fw_main_ifname }}"]

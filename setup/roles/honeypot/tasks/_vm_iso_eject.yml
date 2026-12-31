@@ -1,0 +1,34 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Take the first-boot ISO out of a VM and delete it, before the clean backup:
+# left in, every reset would bring it back. In: hp_vmid (stopped), hp_iso.
+
+- name: "Take the first-boot ISO out of the VM {{ hp_vmid }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: PUT
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ hp_vmid }}/config"
+    pve_form:
+      delete: scsi1
+
+- name: Read the VM's settings
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ hp_vmid }}/config"
+
+- name: Stop if a CD drive is left
+  ansible.builtin.fail:
+    msg: "The VM {{ hp_vmid }} still has a CD drive. Check it in Proxmox."
+  when: pve_data.values() | map('string') | select('search', 'media=cdrom') | list | length > 0
+
+- name: Delete it
+  ansible.builtin.include_tasks: _vm_iso_delete.yml
+
+- name: Nothing left to undo
+  ansible.builtin.set_fact:
+    hp_iso: ""

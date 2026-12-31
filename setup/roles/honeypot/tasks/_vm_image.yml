@@ -1,0 +1,113 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The disk image a VM honeypot starts from (guest.image in its manifest), on
+# Proxmox's local storage. Every VM honeypot shares it. Its name there holds
+# part of the checksum its maker publishes, so a newer one is noticed: it is
+# downloaded here, checked, uploaded, and the older one deleted (a guest has
+# its own copy of the disk). If the checksums can't be read, the one already
+# there is used.
+# In: hp_manifest, hp_arch. Out: hp_image (its volume ID).
+
+- name: Which image
+  ansible.builtin.set_fact:
+    hp_image_url: "{{ honeypot_vm_images[hp_manifest.guest.image].url }}"
+    hp_image_file: "{{ honeypot_vm_images[hp_manifest.guest.image].file | replace('ARCH', hp_arch) }}"
+    hp_image_prefix: "{{ honeypot_image_storage }}:import/funhau5-{{ hp_manifest.guest.image }}-{{ hp_arch }}-"
+
+- name: Read its published checksums
+  ansible.builtin.uri:
+    url: "{{ hp_image_url }}/SHA512SUMS"
+    return_content: true
+    timeout: 30
+  register: hp_image_sums
+  until: hp_image_sums.status | default(-1) == 200
+  retries: 3
+  delay: 5
+  failed_when: false
+
+- name: Its checksum
+  ansible.builtin.set_fact:
+    hp_image_sha512: >-
+      {{ (hp_image_sums.content | default('') if hp_image_sums.status | default(-1) == 200 else '').splitlines()
+      | select('match', '^[0-9a-f]{128} +[*]?' ~ (hp_image_file | regex_escape) ~ '$')
+      | map('regex_replace', ' .*$', '') | first | default('') }}
+
+- name: List the images on Proxmox
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_image_storage }}/content?content=import"
+
+- name: Keep the ones that are ours
+  ansible.builtin.set_fact:
+    hp_images_there: >-
+      {{ pve_data | map(attribute='volid') | select('match', '^' ~ (hp_image_prefix | regex_escape) ~ '[0-9a-f]{16}[.]qcow2$')
+      | list }}
+
+- name: Stop if there is no checksum and no image
+  ansible.builtin.fail:
+    msg: >-
+      Can't read the checksum of {{ hp_image_file }} at {{ hp_image_url }}/SHA512SUMS, and there is no
+      earlier copy on Proxmox. Check the main server's internet access, then try again.
+  when: hp_image_sha512 == '' and hp_images_there | length == 0
+
+- name: Keep its name on Proxmox
+  ansible.builtin.set_fact:
+    hp_image: >-
+      {{ (hp_image_prefix ~ hp_image_sha512[:16] ~ '.qcow2') if hp_image_sha512 != '' else hp_images_there | last }}
+
+- name: "Using the image already there"
+  ansible.builtin.debug:
+    msg: "Couldn't read {{ hp_image_url }}/SHA512SUMS, so a newer image can't be looked for. Using {{ hp_image }}."
+  changed_when: true
+  when: hp_image_sha512 == ''
+
+# Decided once: a block's "when" is checked again for every task in it.
+- name: Is there an image to download?
+  ansible.builtin.set_fact:
+    hp_get_image: "{{ hp_image not in hp_images_there }}"
+
+- name: Download it
+  when: hp_get_image | bool
+  block:
+    # On the disk: /tmp may be in memory.
+    - name: Add a folder for the download (root only)
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: funhau5-image.
+      register: hp_image_dir
+
+    - name: "Download {{ hp_image_file }} and check it (about 350 MB)"
+      ansible.builtin.get_url:
+        url: "{{ hp_image_url }}/{{ hp_image_file }}"
+        dest: "{{ hp_image_dir.path }}/{{ hp_image | basename }}"
+        checksum: "sha512:{{ hp_image_sha512 }}"
+        mode: "0600"
+        timeout: 60
+
+    - name: Upload it to Proxmox
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve_upload.yml
+        up_content: import
+        up_file: "{{ hp_image_dir.path }}/{{ hp_image | basename }}"
+        up_sha512: "{{ hp_image_sha512 }}"
+
+    - name: Delete the older ones
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: DELETE
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_image_storage }}/content/{{ item | urlencode | replace('/', '%2F') }}"
+      loop: "{{ hp_images_there }}"
+
+  always:
+    - name: Delete the download (Proxmox keeps its copy)
+      ansible.builtin.file:
+        path: "{{ hp_image_dir.path }}"
+        state: absent
+      when: hp_image_dir.path is defined

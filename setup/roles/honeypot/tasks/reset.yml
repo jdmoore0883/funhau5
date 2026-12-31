@@ -92,8 +92,13 @@
       vars:
         hp_fw_task: proxmox.yml
 
+    - name: Not looked yet
+      ansible.builtin.set_fact:
+        hp_stopped_try: 0
+
+    # Enabling it again reads the same list, so the list itself must say so.
     - name: The honeypot as it is now (stopped, its tags without exposed)
-      ansible.builtin.include_tasks: _guest.yml
+      ansible.builtin.include_tasks: _guest_stopped.yml
 
     - name: Stop if it isn't stopped
       ansible.builtin.fail:
@@ -105,30 +110,32 @@
       vars:
         hp_fw_task: pve.yml
         pve_method: GET
-        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_path: "/nodes/{{ hp_node }}/{{ hp_type }}/{{ hp_vmid }}/config"
 
     - name: Keep what the backup must not undo
       ansible.builtin.set_fact:
         hp_net0: "{{ pve_data.net0 }}"
-        hp_disk_storage: "{{ pve_data.rootfs.split(':')[0] }}"
+        hp_disk_storage: "{{ (pve_data.scsi0 if hp_type == 'qemu' else pve_data.rootfs).split(':')[0] }}"
 
     - name: Remember that this run restores it
       ansible.builtin.set_fact:
         hp_restoring: true
 
+    # Each type has its own word for the backup.
     - name: "Restore guest {{ hp_vmid }} from {{ hp_backup.volid }}"
       ansible.builtin.include_tasks: fw.yml
       vars:
         hp_fw_task: pve.yml
         pve_method: POST
-        pve_path: "/nodes/{{ hp_node }}/lxc"
-        pve_form:
+        pve_path: "/nodes/{{ hp_node }}/{{ hp_type }}"
+        pve_form: "{{ hp_restore_form | combine(hp_restore_as[hp_type]) }}"
+        hp_restore_form:
           vmid: "{{ hp_vmid }}"
-          ostemplate: "{{ hp_backup.volid }}"
-          restore: 1
           force: 1
-          unprivileged: 1
           storage: "{{ hp_disk_storage }}"
+        hp_restore_as:
+          lxc: {ostemplate: "{{ hp_backup.volid }}", restore: 1, unprivileged: 1}
+          qemu: {archive: "{{ hp_backup.volid }}"}
 
     - name: Remember that it is restored
       ansible.builtin.set_fact:
@@ -140,7 +147,7 @@
       vars:
         hp_fw_task: pve.yml
         pve_method: PUT
-        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_path: "/nodes/{{ hp_node }}/{{ hp_type }}/{{ hp_vmid }}/config"
         pve_form:
           tags: "{{ hp_tags | reject('equalto', honeypot_exposed_tag) | join(';') }}"
           net0: "{{ hp_net0 }}"

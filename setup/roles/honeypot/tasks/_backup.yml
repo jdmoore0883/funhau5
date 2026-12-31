@@ -22,7 +22,7 @@
   vars:
     hp_fw_task: pve.yml
     pve_method: GET
-    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/current"
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}/status/current"
 
 - name: Keep it
   ansible.builtin.set_fact:

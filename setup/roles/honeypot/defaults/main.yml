@@ -34,6 +34,17 @@ honeypot_searchdomain: lan
 # Proxmox's container templates (the module names which one).
 honeypot_template_storage: local
 
+# The images VM honeypots start from (guest.image in a manifest), by name:
+# where their maker keeps the newest build and its SHA512SUMS, the file there
+# (ARCH: amd64), and the size of its disk (a guest's can't be smaller). Kept
+# on this storage, which pve_upload.yml uploads to.
+honeypot_image_storage: local
+honeypot_vm_images:
+  debian-13-cloud:
+    url: https://cloud.debian.org/images/cloud/trixie/latest
+    file: debian-13-genericcloud-ARCH.qcow2
+    disk_gb: 3
+
 # The log stream (module-contract.md): the account inside every honeypot
 # (a monitoring agent's, which explains a lasting SSH session from one
 # address), where the forced command goes, and where the main server keeps
@@ -51,6 +62,10 @@ honeypot_ssh_timeout: 300
 honeypot_ssh_gone_timeout: 180
 # How long a guest has to shut down cleanly before it is stopped (seconds).
 honeypot_shutdown_timeout: 60
+# On reset, how often Proxmox's guest list is read until it says the guest is
+# stopped (it lags a little), and the seconds between two looks.
+honeypot_stopped_tries: 7
+honeypot_stopped_delay: 5
 # How long the health check waits for the guest's service after a start.
 honeypot_health_wait: 60
 

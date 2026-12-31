@@ -251,8 +251,8 @@ Usage: rollout.sh [--uninstall [--purge] | --help]
 The rest of Funhau5, removed on a reset and on uninstall: the guests tagged
 "funhau5" in its pools (gatekeeper, firewall, resolver, honeypots), the
 bridges whose comment is "Funhau5" or starts with "Funhau5 ", the honeypots'
-clean backups and the setup's leftover files on "local". Nothing without
-those marks is touched; downloaded images stay.
+clean backups, the VM honeypots' image and the setup's leftover files on
+"local". Nothing without those marks is touched; other downloaded images stay.
 
 Its files are in /var/lib/funhau5-stage1/. After the settings screen its work
 runs as the systemd unit funhau5-stage1: closing the window doesn't stop it,
@@ -1509,7 +1509,8 @@ destroy_vm() {
 # its two pools (not the base VM), the bridges whose comment is "Funhau5" or
 # starts with "Funhau5 ", the honeypots' clean backups on "local" (notes
 # starting "Funhau5 clean backup") and the setup's leftover files there
-# (vztmpl/ and iso/ files named funhau5-*). Downloaded images stay.
+# (vztmpl/, iso/ and import/ files named funhau5-*, the VM honeypots' image
+# among them). The other downloaded images stay.
 pve_json() { pvesh get "$@" --output-format json 2>/dev/null || echo '[]'; }
 
 rest_guests() { # vmid type name, one per line
@@ -1539,7 +1540,7 @@ store = sys.argv[1]
 for r in json.load(sys.stdin):
     v = r.get("volid", "")
     if (r.get("content") == "backup" and (r.get("notes") or "").startswith("Funhau5 clean backup")) \
-            or re.fullmatch(re.escape(store) + r":(vztmpl|iso)/funhau5-[^/]+", v):
+            or re.fullmatch(re.escape(store) + r":(vztmpl|iso|import)/funhau5-[^/]+", v):
         print(v)
 ' "$IMAGE_STORE"
 }

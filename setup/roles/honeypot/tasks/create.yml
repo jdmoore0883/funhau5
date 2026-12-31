@@ -14,9 +14,11 @@
 # honeypot_logs_reuse (a kept log folder of this module to carry on in, live
 # again) and honeypot_segment_want (the segment to use, if free: a rebuild):
 #   1. reads the module's manifest; creates the next segment (segment role);
-#   2. creates the guest on it, from the template the module names, with a
-#      one-time build key (Proxmox's ssh-public-keys), a NIC with one of the
-#      module's OUIs, and the gateway as its DNS server; starts it;
+#   2. creates the guest on it, a container from the template the module
+#      names or a VM from its image (_vm_image.yml, _vm_create.yml), with a
+#      one-time build key (Proxmox's ssh-public-keys; a VM's first-boot ISO),
+#      a NIC with one of the module's OUIs, and the gateway as its DNS
+#      server; starts it; a VM then loses cloud-init (_vm_first_boot.yml);
 #   3. opens the build window (out through WAN 2, and DNS replies) if the
 #      module needs the internet to build;
 #   4. runs the module's build (as rigger, over SSH with the build key),
@@ -76,6 +78,8 @@
 - name: Its name, log files and SSH server
   ansible.builtin.set_fact:
     hp_name: "{{ honeypot_name | default('', true) or hp_manifest.guest.default_name }}"
+    # Proxmox's word for its type, and its API path.
+    hp_type: "{{ 'qemu' if hp_manifest.guest.type == 'vm' else 'lxc' }}"
     # The operator's settings (the Midway's details page), else the module's.
     hp_cores: "{{ (honeypot_cores | default(0) | int) or hp_manifest.guest.cores | int }}"
     hp_memory: "{{ (honeypot_memory | default(0) | int) or hp_manifest.guest.memory | int }}"
@@ -88,6 +92,20 @@
     hs_logs: "{{ hp_manifest.logs | map(attribute='path') | list }}"
     hp_ssh_server: "{{ hp_manifest.ssh_server | default('openssh') }}"
     hp_ssh_port: "{{ hp_manifest.ssh_port | default(22) | int }}"
+
+- name: Find this machine's architecture
+  ansible.builtin.command: dpkg --print-architecture
+  register: hp_arch_cmd
+  changed_when: false
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    hp_arch: "{{ hp_arch_cmd.stdout | trim }}"
+
+- name: Stop if the module's VM doesn't run on it
+  ansible.builtin.fail:
+    msg: "The module {{ honeypot_module }} runs on {{ hp_manifest.guest.arch | join(', ') }} only; this host is {{ hp_arch }}."
+  when: hp_type == 'qemu' and hp_arch not in hp_manifest.guest.arch
 
 # Log retrieval needs the log disk (Stage 2's logs section): checked before
 # anything is made.
@@ -125,6 +143,7 @@
     hp_segment_made: false
     hp_state: ""
     hp_vmid: ""
+    hp_iso: ""
     hp_logs_path: ""
     hp_backup: {}
 
@@ -247,20 +266,21 @@
           '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'RequestTTY=no',
           '-p', hp_ssh_port | string] }}
 
-    - name: Find this machine's architecture
-      ansible.builtin.command: dpkg --print-architecture
-      register: hp_arch_cmd
-      changed_when: false
-
-    - name: Keep it, pick the guest's MAC and hostname
+    - name: Pick the guest's MAC and hostname, and its tags
       ansible.builtin.set_fact:
-        hp_arch: "{{ hp_arch_cmd.stdout | trim }}"
+        hp_tags_new: "{{ [honeypot_tags, sg_id, honeypot_module] | join(';')
+          }}{{ (';' ~ honeypot_internet_tag) if hp_internet | bool else '' }}"
         hp_mac: >-
           {{ '%s:%02X:%02X:%02X' | format(hp_manifest.guest.ouis | random, 256 | random, 256 | random, 256 | random) }}
         hp_hostname: "{{ hp_manifest.guest.hostnames | random }}"
 
     - name: The template
       ansible.builtin.include_tasks: template.yml
+      when: hp_type == 'lxc'
+
+    - name: The image
+      ansible.builtin.include_tasks: _vm_image.yml
+      when: hp_type == 'qemu'
 
     - name: Ask Proxmox for a free ID
       ansible.builtin.include_tasks: fw.yml
@@ -297,6 +317,11 @@
           searchdomain: "{{ honeypot_searchdomain }}"
           ssh-public-keys: "{{ hp_pub_raw.content | b64decode | trim }}"
           onboot: 0
+      when: hp_type == 'lxc'
+
+    - name: Create the VM
+      ansible.builtin.include_tasks: _vm_create.yml
+      when: hp_type == 'qemu'
 
     - name: Remember that this run made it
       ansible.builtin.set_fact:
@@ -312,13 +337,25 @@
         pve_method: PUT
         pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/config"
         pve_form:
-          tags: "{{ [honeypot_tags, sg_id, honeypot_module] | join(';')
-            }}{{ (';' ~ honeypot_internet_tag) if hp_internet | bool else '' }}"
+          tags: "{{ hp_tags_new }}"
           features: nesting=1
+      when: hp_type == 'lxc'
+
+    # The image's own disk is small; the guest grows into it at its first start.
+    - name: "Grow the VM's disk to {{ hp_disk_gb }} GB"
+      ansible.builtin.include_tasks: fw.yml
+      vars:
+        hp_fw_task: pve.yml
+        pve_method: PUT
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu/{{ hp_vmid }}/resize"
+        pve_form:
+          disk: scsi0
+          size: "{{ hp_disk_gb }}G"
+      when: hp_type == 'qemu'
 
     - name: "Created the guest"
       ansible.builtin.debug:
-        msg: "Created {{ hp_name }}: container {{ hp_vmid }}, {{ sg_guest }} on {{ sg_name }}, MAC {{ hp_mac }}."
+        msg: "Created {{ hp_name }}: {{ 'VM' if hp_type == 'qemu' else 'container' }} {{ hp_vmid }}, {{ sg_guest }} on {{ sg_name }}, MAC {{ hp_mac }}."
       changed_when: true
 
     - name: Open the build window
@@ -346,8 +383,8 @@
         timeout: "{{ honeypot_ssh_timeout }}"
         msg: "The guest ({{ sg_guest }}) didn't answer on SSH within {{ honeypot_ssh_timeout }} seconds."
 
-    # Its host keys were made by Proxmox when it was created; they stay
-    # through the build. Saved under the alias "guest" (the port may change).
+    # Its host keys were made by Proxmox when it was created (a VM's by itself,
+    # before its SSH server started); they stay through the build. Saved under the alias "guest" (the port may change).
     - name: Read the guest's SSH host keys
       ansible.builtin.command:
         argv: [ssh-keyscan, -T, "10", -t, ed25519, "{{ sg_guest }}"]
@@ -372,6 +409,10 @@
       register: hp_known
       changed_when: false
       failed_when: hp_known.rc != 0 or 'ED25519' not in hp_known.stdout
+
+    - name: The VM's first start
+      ansible.builtin.include_tasks: _vm_first_boot.yml
+      when: hp_type == 'qemu'
 
     - name: "Build it ({{ honeypot_module }}, as {{ honeypot_module_user }})"
       ansible.builtin.include_tasks: fw.yml
@@ -456,13 +497,17 @@
       vars:
         hp_power: shutdown
 
+    - name: Take the first-boot ISO away
+      ansible.builtin.include_tasks: _vm_iso_eject.yml
+      when: hp_type == 'qemu'
+
     # The build may have had more memory than the honeypot keeps (build.memory).
     - name: "Back to {{ hp_memory }} MB of memory"
       ansible.builtin.include_tasks: fw.yml
       vars:
         hp_fw_task: pve.yml
         pve_method: PUT
-        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/config"
+        pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}/config"
         pve_form:
           memory: "{{ hp_memory }}"
       when: hp_manifest.build.memory | default(hp_memory) | int > hp_memory | int
@@ -579,7 +624,7 @@
           vars:
             hp_fw_task: pve.yml
             pve_method: POST
-            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/stop"
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}/status/stop"
             # It may never have been started; the delete says if it's really stuck.
             pve_allow_fail: true
 
@@ -588,7 +633,7 @@
           vars:
             hp_fw_task: pve.yml
             pve_method: DELETE
-            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
+            pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
 
         - name: Note it
           ansible.builtin.set_fact:
@@ -598,6 +643,20 @@
           ansible.builtin.set_fact:
             hp_undo: "{{ hp_undo + ['deleting guest ' ~ hp_vmid ~ ' failed too, check it in Proxmox'] }}"
             hp_created: still
+
+    - name: Delete the first-boot ISO
+      when: hp_iso | length > 0
+      block:
+        - name: Delete it
+          ansible.builtin.include_tasks: _vm_iso_delete.yml
+
+        - name: Note it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['first-boot ISO deleted'] }}"
+      rescue:
+        - name: Couldn't delete it
+          ansible.builtin.set_fact:
+            hp_undo: "{{ hp_undo + ['deleting ' ~ hp_iso ~ ' failed too, delete it in Proxmox'] }}"
 
     - name: Delete the honeypot's own folder (stream key, host key)
       ansible.builtin.file:

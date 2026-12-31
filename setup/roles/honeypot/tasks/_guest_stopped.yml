@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# The honeypot on one segment (_guest.yml), read again until Proxmox lists it
+# as stopped: its guest list can say "running" for some seconds after a
+# shutdown has ended. Includes itself, a pause in between, at most
+# honeypot_stopped_tries times; the caller checks hp_status.
+# In: honeypot_segment, fw_pve; hp_stopped_try set to 0. Out: as _guest.yml.
+
+- name: The honeypot as Proxmox lists it
+  ansible.builtin.include_tasks: _guest.yml
+
+- name: Count this try
+  ansible.builtin.set_fact:
+    hp_stopped_try: "{{ hp_stopped_try | int + 1 }}"
+
+- name: Not stopped yet
+  when: >-
+    hp_on_segment | length == 1 and hp_status != 'stopped'
+    and hp_stopped_try | int < honeypot_stopped_tries | int
+  block:
+    - name: Wait a little
+      ansible.builtin.pause:
+        seconds: "{{ honeypot_stopped_delay }}"
+
+    - name: Look again
+      ansible.builtin.include_tasks: _guest_stopped.yml

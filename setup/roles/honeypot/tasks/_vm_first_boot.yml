@@ -1,0 +1,55 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# A VM's first start: wait until cloud-init has set it up, then remove
+# cloud-init, which the core brought in. Before the module's build: that ends
+# by deleting the build key, and the core can't log in as root after it.
+# Its package leaves files behind (the build key among them), so they are
+# deleted by name. /etc/netplan/50-cloud-init.yaml stays: it is the guest's
+# network settings. Python stays too (the build needs it).
+# In: hp_ssh, hp_tmp, sg_guest (its SSH host key saved).
+
+# 2: done, with something it could recover from.
+- name: Wait for its first-boot setup
+  ansible.builtin.command:
+    argv: "{{ hp_ssh + ['-i', hp_tmp ~ '/build-key', 'root@' ~ sg_guest, 'cloud-init status --wait --long'] }}"
+  register: hp_first_boot
+  changed_when: false
+  until: hp_first_boot.rc != 255
+  retries: 12
+  delay: 5
+  timeout: 300
+  failed_when: false
+
+- name: Stop if it failed
+  ansible.builtin.fail:
+    msg: >-
+      The guest's first-boot setup failed:
+      {{ (hp_first_boot.stdout | default('') ~ ' ' ~ hp_first_boot.stderr | default('')) | trim | truncate(300) }}
+  when: hp_first_boot.rc | default(-1) not in [0, 2]
+
+- name: Remove cloud-init
+  ansible.builtin.command:
+    argv: "{{ hp_ssh + ['-i', hp_tmp ~ '/build-key', 'root@' ~ sg_guest, 'sh -s'] }}"
+    stdin: |
+      set -eu
+      export DEBIAN_FRONTEND=noninteractive
+      apt-mark manual python3 >/dev/null
+      apt-get -o DPkg::Lock::Timeout=300 purge -y -q --autoremove cloud-init
+      rm -rf /etc/cloud /var/lib/cloud /run/cloud-init /var/log/cloud-init*
+      rm -f /etc/ssh/sshd_config.d/50-cloud-init.conf
+      if dpkg-query -W -f='${db:Status-Status}' cloud-init 2>/dev/null | grep -qx installed; then
+        echo 'cloud-init is still installed' >&2; exit 1
+      fi
+      test -x /usr/bin/python3 || { echo 'Python went with it' >&2; exit 1; }
+      test -s /etc/netplan/50-cloud-init.yaml || { echo 'its network settings went with it' >&2; exit 1; }
+  register: hp_no_cloudinit
+  changed_when: true
+  timeout: 600
+  failed_when: false
+
+- name: Stop if it couldn't be removed
+  ansible.builtin.fail:
+    msg: "Removing cloud-init from the guest failed: {{ hp_no_cloudinit.stderr | default('no answer', true) | trim | truncate(300) }}"
+  when: hp_no_cloudinit.rc | default(-1) != 0

@@ -71,10 +71,11 @@
         && chgrp _dnsdist {{ hp_dns_core.allow_list }}.new
         && mv {{ hp_dns_core.allow_list }}.new {{ hp_dns_core.allow_list }}
         && dnsdist -c -e "reloadAllowList()"'
-    stdin: |
-      # Written by Funhau5: the honeypots with internet access, one address per
-      # line. Every other honeypot's DNS replies are dropped.
-      {{ hp_dns_addresses | join('\n') }}
+    # In double quotes: in a block (|), Ansible would write join's '\n' as a
+    # backslash and an n, and two addresses would end up on one line.
+    stdin: "# Written by Funhau5: the honeypots with internet access, one address per\n\
+      # line. Every other honeypot's DNS replies are dropped.\n\
+      {{ hp_dns_addresses | join('\n') }}\n"
   register: hp_dns_set
   changed_when: true
   failed_when: false

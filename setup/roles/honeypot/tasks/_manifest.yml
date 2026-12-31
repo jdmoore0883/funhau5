@@ -12,7 +12,12 @@
     hp_known:
       top: [name, kind, title, description, version, entry_points, catch_all, forwards, guest, build, internet,
             logs, logs_retention, ssh_server, ssh_port, health, limits]
-      guest: [type, template, cores, memory, swap, disk_gb, default_name, hostnames, ouis]
+      guest: [type, template, image, arch, cores, memory, swap, disk_gb, default_name, hostnames, ouis]
+      # A container only, a VM only.
+      lxc: [template, swap]
+      vm: [image, arch]
+      images: "{{ honeypot_vm_images | list }}"
+      archs: [amd64]
       build: [internet, memory, timeout]
       health: [tcp_ports, banners, timeout]
   block:
@@ -33,12 +38,20 @@
           - hp_manifest.version | default('') | string is match('^[A-Za-z0-9.:/_-]{0,64}$')
           - hp_manifest.kind | default('') == 'honeypot'
           - "'build' in hp_manifest.entry_points | default([])"
-          - hp_manifest.guest.type | default('') == 'lxc'
-          - hp_manifest.guest.template | default('') is match('^[a-z0-9][a-z0-9.-]*$')
+          - hp_manifest.guest.type | default('') in ['lxc', 'vm']
+          # A container names a Proxmox template; a VM an image the core knows,
+          # and the processors it runs on.
+          - hp_manifest.guest | list | intersect(hp_known.vm if hp_manifest.guest.type == 'lxc' else hp_known.lxc) | length == 0
+          - hp_manifest.guest.type == 'vm' or hp_manifest.guest.template | default('') is match('^[a-z0-9][a-z0-9.-]*$')
+          - hp_manifest.guest.type == 'lxc' or hp_manifest.guest.image | default('') in hp_known.images
+          - hp_manifest.guest.type == 'lxc' or hp_manifest.guest.arch | default('') is not string
+          - hp_manifest.guest.type == 'lxc' or hp_manifest.guest.arch | default([]) | length > 0
+          - hp_manifest.guest.type == 'lxc' or hp_manifest.guest.arch | default([]) | difference(hp_known.archs) | length == 0
           - hp_manifest.guest.cores | default(0) | int > 0
           - hp_manifest.guest.memory | default(0) | int >= 64
           - hp_manifest.build.memory | default(hp_manifest.guest.memory) | int >= hp_manifest.guest.memory | int
           - hp_manifest.guest.disk_gb | default(0) | int > 0
+          - hp_manifest.guest.type == 'lxc' or hp_manifest.guest.disk_gb | int >= honeypot_vm_images[hp_manifest.guest.image].disk_gb
           - hp_manifest.guest.default_name | default('') is match('^[a-z][a-z0-9-]{0,62}$')
           - hp_manifest.guest.hostnames | default([]) | length > 0
           - hp_manifest.guest.hostnames | reject('match', '^[a-z][a-z0-9-]{0,62}$') | list | length == 0

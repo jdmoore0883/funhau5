@@ -85,7 +85,7 @@
       vars:
         hp_fw_task: pve.yml
         pve_method: PUT
-        pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+        pve_path: "/nodes/{{ hp_node }}/{{ hp_type }}/{{ hp_vmid }}/config"
         pve_form:
           tags: "{{ (hp_tags + [honeypot_exposed_tag]) | unique | join(';') }}"
       when: not hp_exposed | bool
@@ -131,7 +131,7 @@
           vars:
             hp_fw_task: pve.yml
             pve_method: PUT
-            pve_path: "/nodes/{{ hp_node }}/lxc/{{ hp_vmid }}/config"
+            pve_path: "/nodes/{{ hp_node }}/{{ hp_type }}/{{ hp_vmid }}/config"
             pve_form:
               tags: "{{ hp_tags | reject('equalto', honeypot_exposed_tag) | join(';') }}"
 

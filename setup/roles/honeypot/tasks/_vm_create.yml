@@ -1,0 +1,114 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Create a VM honeypot's guest, stopped: a small ISO of our own sets it up at
+# its first start (cloud-init reads it), then the VM, its disk a copy of the
+# image's. Not Proxmox's own cloud-init drive: that one gives the guest its
+# name in Proxmox as its hostname. The ISO holds the build key's public half;
+# _vm_iso_eject.yml takes it away once the guest is built.
+# In: hp_vmid, hp_name, hp_image, hp_mac, hp_hostname, hp_pub_raw, sg_*,
+#     hp_tmp, fw_vm_storage. Out: hp_iso (its volume ID).
+
+- name: Add a folder for the first-boot files
+  ansible.builtin.file:
+    path: "{{ hp_tmp }}/seed"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the first-boot files
+  ansible.builtin.copy:
+    dest: "{{ hp_tmp }}/seed/{{ item.name }}"
+    content: "{{ item.head | default('') }}{{ item.content | to_nice_yaml(indent=2) }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - name: meta-data
+      content:
+        instance-id: "{{ hp_hostname }}"
+        local-hostname: "{{ hp_hostname }}"
+    # Root, with the build key and no password; no account of the image's own.
+    - name: user-data
+      head: "#cloud-config\n"
+      content:
+        hostname: "{{ hp_hostname }}"
+        disable_root: false
+        users:
+          - name: root
+            lock_passwd: true
+            ssh_authorized_keys: ["{{ hp_pub_raw.content | b64decode | trim }}"]
+    # The interface is eth0, as in a container; IPv4 only.
+    - name: network-config
+      content:
+        version: 2
+        ethernets:
+          eth0:
+            match: {macaddress: "{{ hp_mac | lower }}"}
+            set-name: eth0
+            link-local: []
+            accept-ra: false
+            addresses: ["{{ sg_guest }}/{{ segment_prefix }}"]
+            routes: [{to: default, via: "{{ sg_fw }}"}]
+            nameservers: {addresses: ["{{ sg_fw }}"], search: ["{{ honeypot_searchdomain }}"]}
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Make the first-boot ISO
+  ansible.builtin.command:
+    argv: [xorriso, -as, mkisofs, -quiet, -o, "{{ hp_tmp }}/funhau5-honeypot-{{ hp_vmid }}.iso", -V, cidata, -J, -R,
+           "{{ hp_tmp }}/seed/user-data", "{{ hp_tmp }}/seed/meta-data", "{{ hp_tmp }}/seed/network-config"]
+    creates: "{{ hp_tmp }}/funhau5-honeypot-{{ hp_vmid }}.iso"
+
+- name: Its checksum
+  ansible.builtin.stat:
+    path: "{{ hp_tmp }}/funhau5-honeypot-{{ hp_vmid }}.iso"
+    checksum_algorithm: sha512
+  register: hp_iso_stat
+
+- name: Remember that this run made it
+  ansible.builtin.set_fact:
+    hp_iso: "{{ honeypot_image_storage }}:iso/funhau5-honeypot-{{ hp_vmid }}.iso"
+
+# One of that name was left by a run that was cut off.
+- name: Delete an old one of that name
+  ansible.builtin.include_tasks: _vm_iso_delete.yml
+
+- name: Upload it to Proxmox
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve_upload.yml
+    up_content: iso
+    up_file: "{{ hp_tmp }}/funhau5-honeypot-{{ hp_vmid }}.iso"
+    up_sha512: "{{ hp_iso_stat.stat.checksum }}"
+
+# The ISO on a SCSI drive: the image's kernel has no driver for an IDE one.
+# No guest agent, and its memory is fixed.
+- name: "Create the VM {{ hp_vmid }} ({{ hp_name }})"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: POST
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/qemu"
+    pve_form:
+      vmid: "{{ hp_vmid }}"
+      name: "{{ hp_name }}"
+      description: "Funhau5 honeypot: {{ hp_manifest.title | default(honeypot_module) }} on {{ sg_name }}"
+      pool: "{{ honeypot_pool }}"
+      tags: "{{ hp_tags_new }}"
+      ostype: l26
+      machine: q35
+      cpu: x86-64-v2-AES
+      cores: "{{ hp_cores }}"
+      memory: "{{ [hp_manifest.build.memory | default(hp_memory) | int, hp_memory | int] | max }}"
+      balloon: 0
+      scsihw: virtio-scsi-single
+      scsi0: "{{ fw_vm_storage }}:0,import-from={{ hp_image }},discard=on,iothread=1"
+      scsi1: "{{ hp_iso }},media=cdrom"
+      boot: order=scsi0
+      serial0: socket
+      vga: serial0
+      net0: "virtio={{ hp_mac }},bridge={{ sg_bridge }},firewall=0"
+      onboot: 0

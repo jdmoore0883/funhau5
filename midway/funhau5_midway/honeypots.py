@@ -370,7 +370,9 @@ def _tags(guest):
 def honeypot_guests(resources):
     """The honeypot guests in Proxmox's /cluster/resources list."""
     return [
-        r for r in resources if r.get("type") == "lxc" and {"funhau5", "honeypot"} <= set(_tags(r))
+        r
+        for r in resources
+        if r.get("type") in ("lxc", "qemu") and {"funhau5", "honeypot"} <= set(_tags(r))
     ]
 
 

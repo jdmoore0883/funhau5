@@ -1,0 +1,20 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Delete a VM's first-boot ISO from Proxmox, if it is there. In: hp_iso.
+
+- name: List the ISOs on Proxmox
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: GET
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_image_storage }}/content?content=iso"
+
+- name: "Delete {{ hp_iso }}"
+  ansible.builtin.include_tasks: fw.yml
+  vars:
+    hp_fw_task: pve.yml
+    pve_method: DELETE
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/storage/{{ honeypot_image_storage }}/content/{{ hp_iso | urlencode | replace('/', '%2F') }}"
+  when: hp_iso in (pve_data | map(attribute='volid') | list)

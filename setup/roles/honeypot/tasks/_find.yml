@@ -17,7 +17,7 @@
 - name: Keep the honeypots, and every name
   ansible.builtin.set_fact:
     hp_guests: >-
-      {{ pve_data | selectattr('type', 'equalto', 'lxc')
+      {{ pve_data | selectattr('type', 'in', ['lxc', 'qemu'])
       | selectattr('tags', 'defined') | selectattr('tags', 'search', '(^|;)honeypot(;|$)')
       | selectattr('tags', 'search', '(^|;)funhau5(;|$)') | list }}
     hp_names: "{{ pve_data | selectattr('name', 'defined') | map(attribute='name') | list }}"

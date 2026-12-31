@@ -210,8 +210,8 @@ lists everything it removes:
 - Rollout's files (the log can stay).
 
 It finds them by Funhau5's own marks (the `funhau5` tag, bridges commented
-"Funhau5"), so nothing else on the host is touched. Downloaded images and host
-settings (repositories, pop-up, lid) stay; add `--purge` after `--uninstall`
+"Funhau5"), so nothing else on the host is touched. The VM honeypots' image goes
+too; other downloaded images and host settings (repositories, pop-up, lid) stay. Add `--purge` after `--uninstall`
 to remove the Debian image too.
 
 ## When something goes wrong

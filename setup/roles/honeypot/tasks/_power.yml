@@ -10,7 +10,7 @@
   vars:
     hp_fw_task: pve.yml
     pve_method: POST
-    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/start"
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}/status/start"
   when: hp_power == 'start'
 
 - name: "Shut the guest {{ hp_vmid }} down"
@@ -18,7 +18,7 @@
   vars:
     hp_fw_task: pve.yml
     pve_method: POST
-    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/lxc/{{ hp_vmid }}/status/shutdown"
+    pve_path: "/nodes/{{ fw_pve.PVE_NODE }}/{{ hp_type }}/{{ hp_vmid }}/status/shutdown"
     pve_form:
       timeout: "{{ honeypot_shutdown_timeout }}"
       forceStop: 1

@@ -33,6 +33,8 @@
       ansible.builtin.set_fact:
         hp_vmid: "{{ hp_on_segment[0].vmid | string }}"
         hp_name: "{{ hp_on_segment[0].name | default('') }}"
+        # Proxmox's word for it, and its API path: lxc (a container) or qemu (a VM).
+        hp_type: "{{ hp_on_segment[0].type }}"
         hp_node: "{{ hp_on_segment[0].node }}"
         hp_status: "{{ hp_on_segment[0].status | default('unknown') }}"
         hp_tags: "{{ hp_on_segment[0].tags.split(';') | map('trim') | select | list }}"

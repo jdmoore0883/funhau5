@@ -96,6 +96,7 @@
         - name: Keep it
           ansible.builtin.set_fact:
             hp_vmid: "{{ hp_on_segment[0].vmid | string }}"
+            hp_type: "{{ hp_on_segment[0].type }}"
             hp_name: "{{ hp_on_segment[0].name | default('') }}"
 
         - name: "Stop the guest {{ hp_vmid }}"
@@ -103,7 +104,7 @@
           vars:
             hp_fw_task: pve.yml
             pve_method: POST
-            pve_path: "/nodes/{{ hp_on_segment[0].node }}/lxc/{{ hp_vmid }}/status/stop"
+            pve_path: "/nodes/{{ hp_on_segment[0].node }}/{{ hp_type }}/{{ hp_vmid }}/status/stop"
           when: hp_on_segment[0].status | default('') != 'stopped'
 
         # Before the guest goes: once it is deleted, Proxmox checks a backup's
@@ -139,11 +140,11 @@
           vars:
             hp_fw_task: pve.yml
             pve_method: DELETE
-            pve_path: "/nodes/{{ hp_on_segment[0].node }}/lxc/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
+            pve_path: "/nodes/{{ hp_on_segment[0].node }}/{{ hp_type }}/{{ hp_vmid }}?purge=1&destroy-unreferenced-disks=1"
 
         - name: "Deleted the guest"
           ansible.builtin.debug:
-            msg: "Deleted {{ hp_name }} (container {{ hp_vmid }})."
+            msg: "Deleted {{ hp_name }} ({{ 'VM' if hp_type == 'qemu' else 'container' }} {{ hp_vmid }})."
           changed_when: true
 
     # Its address goes to the next honeypot. If the resolver can't be

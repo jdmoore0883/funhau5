@@ -17,7 +17,7 @@
     <p class="sub"><a href="{{ url_for('main.job_detail', job_id=row.job.id) }}">A job is {{ 'running' if row.job.state == 'running' else 'waiting' }}</a>: the switch works again once it is done.</p>
     {%- endif %}
     {%- endif %}
-    <p class="sub">Allowed: the honeypot can open connections to the internet through WAN 2 (e.g. an intruder downloading their tools) and gets DNS replies. Blocked: neither; its DNS queries are still looked up and logged. Blocking also ends its open connections, attackers' included.</p>
+    <p class="sub">Allowed: the honeypot can open connections to the internet through WAN 2 (e.g. an intruder downloading their tools) and gets DNS replies. Blocked: it can't start new connections and gets no DNS replies, except for common time servers; its DNS queries are still looked up and logged. Connections already open carry on until they end; to cut them off now, disable the honeypot.</p>
     <p class="sub">Private and internal networks (bogons) are always blocked. That can't be changed.</p>
   </div>
 </section>

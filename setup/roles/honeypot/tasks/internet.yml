@@ -8,9 +8,9 @@
 # honeypot_internet (on or off). Running or stopped, the honeypot keeps its
 # state.
 #   on:  out through WAN 2, and the DNS resolver's replies;
-#   off: neither (its DNS queries are still looked up and logged), and its
-#        open connections are ended, its log streams' too (they come back by
-#        themselves within seconds).
+#   off: neither (its DNS queries are still looked up and logged).
+#        Connections already open carry on until they end; disabling the
+#        honeypot cuts them off.
 # Bogons (every private and internal range) stay blocked either way: the rule
 # comes first and there is no setting for it (segment role, rules.yml).
 # Proxmox is the record: the tag "internet". It is added before access is
@@ -78,7 +78,6 @@
       ansible.builtin.include_tasks: _policy.yml
       vars:
         hp_internet: "{{ hp_want | bool }}"
-        hp_end_connections: "{{ not hp_want | bool }}"
 
     - name: Its rules
       ansible.builtin.debug:
@@ -120,7 +119,6 @@
           ansible.builtin.include_tasks: _policy.yml
           vars:
             hp_internet: false
-            hp_end_connections: true
 
         - name: Its DNS replies
           ansible.builtin.include_tasks: _dns.yml

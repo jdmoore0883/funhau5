@@ -5,15 +5,17 @@
 # Set up the DNS resolver from the inside (the play after the resolver
 # section's first part):
 #   1. Python (for Ansible), its own user (the main server's key, sudo);
-#   2. packages: Unbound, dnsdist, fstrm_capture, nftables, automatic
+#   2. packages: Unbound, dnsdist, fstrm_capture, chrony, nftables, automatic
 #      security updates; postfix removed;
 #   3. Unbound on 127.0.0.1 (recursion, or forwarding to the upstream);
 #      dnsdist on the resolver's address for zone 2 only, logging every query
 #      and reply (dnstap) and dropping replies to the honeypots on its drop
 #      list; fstrm_capture writing the log, a new file every hour; dnslog
 #      writing one JSON line per lookup for the main server's stream;
-#   4. nftables: DNS in from zone 2, SSH in from the main server, nothing else;
-#   5. its own DNS through Unbound; checks a lookup through dnsdist;
+#   4. chrony serving this machine's clock to zone 2; nftables: DNS and NTP in
+#      from zone 2, SSH in from the main server, nothing else;
+#   5. its own DNS through Unbound; checks a lookup through dnsdist, and the
+#      time;
 #   6. the log stream's account (its key runs only the forced command);
 #      SSH: that account and its own user only, key only; root's key removed.
 # Running it again changes nothing.
@@ -24,6 +26,39 @@
     { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3; }
   register: rg_python
   changed_when: "'Setting up python3' in rg_python.stdout"
+
+# Before the package, which starts it at once: with its own settings it would
+# try to set the clock, which a container may not, and fail.
+- name: The time server's folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ resolver_guest_time_conf | dirname }}", /etc/systemd/system/chrony.service.d]
+
+- name: The time server
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: "{{ resolver_guest_time_conf }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart chrony
+
+- name: Start it with those settings, never setting the clock
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/chrony.service.d/resolver.conf
+    content: |
+      # Written by Funhau5 Stage 2.
+      [Service]
+      ExecStart=
+      ExecStart=!/usr/sbin/chronyd -F 1 -4 -x -f {{ resolver_guest_time_conf }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart chrony
 
 - name: Packages
   ansible.builtin.apt:
@@ -239,7 +274,7 @@
     enabled: true
     state: started
     daemon_reload: true
-  loop: [nftables, unbound, dnstap-capture, dnslog, dnsdist]
+  loop: [nftables, unbound, dnstap-capture, dnslog, dnsdist, chrony]
 
 - name: Apply changes now
   ansible.builtin.meta: flush_handlers
@@ -271,6 +306,16 @@
   changed_when: false
   until: rg_dnsdist_check.rc == 0 and rg_dnsdist_check.stdout | trim | length > 0
   retries: 10
+  delay: 3
+
+# Asks once and only prints the difference (-Q).
+- name: Check that the time server answers on the resolver's address
+  ansible.builtin.command:
+    argv: [chronyd, -Q, -t, "10", "server {{ resolver_address }} iburst"]
+  register: rg_time_check
+  changed_when: false
+  until: rg_time_check.rc == 0
+  retries: 3
   delay: 3
 
 - name: Check that the lookup was logged

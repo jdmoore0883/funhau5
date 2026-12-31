@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 jdmoore0883
 #
-# The DNS resolver section: the honeypots' only DNS server (0r4c13), a small
+# The DNS resolver section: the honeypots' only DNS and time server (0r4c13), a small
 # container on its own segment behind the firewall. Nothing here is specific
 # to one firewall: the firewall module turns the rules below into its own.
 

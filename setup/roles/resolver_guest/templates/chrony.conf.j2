@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 jdmoore0883
+#
+# Written by Funhau5 Stage 2; rewritten on every run.
+# The time for the honeypots: this machine's clock, which is the Proxmox
+# host's (a container can't set its own). No servers are asked; no control
+# port.
+
+local stratum {{ resolver_guest_time_stratum }}
+allow {{ resolver_clients }}
+cmdport 0

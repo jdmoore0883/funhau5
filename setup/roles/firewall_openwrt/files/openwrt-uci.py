@@ -933,8 +933,6 @@ def apply_policy(inp):
     seg = str((inp.get("segment") or {}).get("name", ""))
     if seg not in segs:
         raise Failed(f"apply_policy: segment {seg!r} is not listed in segments")
-    if (inp.get("segment") or {}).get("end_connections") is not None:
-        raise Failed("apply_policy: end_connections isn't supported by this module")
     rules = (inp.get("rules") or {}).get(seg)
     if rules is None:
         raise Failed(f"apply_policy: no rules for {seg}")

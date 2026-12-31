@@ -13,7 +13,7 @@
 #      vendor's MAC);
 #   3. has the firewall module set up the segment with its rules (add_segment;
 #      a new NIC means a firewall restart, which the module asks for).
-# Its rules (rules.yml) let nothing out but plain DNS, to the resolver.
+# Its rules (rules.yml) let nothing out but plain DNS and NTP, to the resolver.
 # Outbound through WAN 2 (the build, internet access) comes with the honeypot.
 # If it fails, what it took is parked as a spare again (_park.yml).
 # Out: <segment_out>/result.json.

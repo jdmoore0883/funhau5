@@ -15,6 +15,7 @@ resolver_guest_packages:
   - fstrm-bin
   - python3-dnspython
   - nftables
+  - chrony
   - bind9-dnsutils
   - unattended-upgrades
   - openssh-server
@@ -46,6 +47,28 @@ resolver_guest_dnslog_socket: /run/dnslog/dnslog.sock
 resolver_guest_dnslog_file: "{{ resolver_logs[0] }}"
 resolver_guest_dnslog_bin: /usr/local/libexec/dnslog
 resolver_guest_stream_home: "/var/lib/{{ resolver_stream_user }}"
+
+# The time servers whose names every honeypot gets replies for, internet
+# access or not (each name and everything under it): without an address to
+# ask, a system's time service looks them up again and again. The defaults of
+# common systems. The firewall sends all their NTP here (segment role,
+# rules.yml), whatever the address.
+resolver_guest_time_names:
+  - pool.ntp.org
+  - ntp.ubuntu.com
+  - time.windows.com
+  - time.apple.com
+  - time.nist.gov
+  - time.google.com
+  - time1.google.com
+  - time2.google.com
+  - time3.google.com
+  - time4.google.com
+  - time.cloudflare.com
+# chrony answers with this machine's clock. Its own settings file, so the
+# package's stay as they are and its updates never ask about them.
+resolver_guest_time_conf: /etc/chrony/resolver.conf
+resolver_guest_time_stratum: 3
 
 # The health check: a name looked up through dnsdist.
 resolver_guest_check_name: debian.org

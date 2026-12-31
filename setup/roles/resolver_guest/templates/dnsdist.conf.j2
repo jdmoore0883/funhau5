@@ -6,7 +6,8 @@
 -- then Unbound (127.0.0.1) answers. Nothing is ever blocked: a honeypot
 -- without internet access still has its query looked up and logged, but its
 -- reply is dropped. Only the addresses on the allow list get replies (changed
--- without a restart: dnsdist -c -e 'reloadAllowList()').
+-- without a restart: dnsdist -c -e 'reloadAllowList()'), except for time
+-- servers' names, which everyone gets.
 
 setLocal('{{ resolver_address }}:53')
 setACL({'{{ resolver_clients }}'})
@@ -24,7 +25,7 @@ addAction(AllRule(), DnstapLogAction('{{ resolver_name }}', dnstap))
 addResponseAction(AllRule(), DnstapLogResponseAction('{{ resolver_name }}', dnstap))
 
 -- The same again for dnslog (one JSON line per lookup, streamed by the main
--- server); its replies say whether the allow list below stops them.
+-- server); its replies say whether they are stopped below.
 dnslog = newFrameStreamUnixLogger('{{ resolver_guest_dnslog_socket }}')
 
 -- The allow list: the honeypots that get replies. Empty or missing: none do.
@@ -50,15 +51,25 @@ function reloadAllowList()
 end
 reloadAllowList()
 
+-- The time servers' names (and everything under them).
+timeNames = newSuffixMatchNode()
+{% for name in resolver_guest_time_names %}
+timeNames:add(newDNSName('{{ name }}'))
+{% endfor %}
+
+local function getsReply(dr)
+  return allowed:match(dr.remoteaddr) or timeNames:check(dr.qname)
+end
+
 addAction(AllRule(), DnstapLogAction('{{ resolver_name }}', dnslog))
 addResponseAction(AllRule(), DnstapLogResponseAction('{{ resolver_name }}', dnslog, function(dr, tap)
-  if not allowed:match(dr.remoteaddr) then
+  if not getsReply(dr) then
     tap:setExtra('dropped')
   end
 end))
 
 addResponseAction(AllRule(), LuaResponseAction(function(dr)
-  if not allowed:match(dr.remoteaddr) then
+  if not getsReply(dr) then
     return DNSResponseAction.Drop, ''
   end
   return DNSResponseAction.None, ''

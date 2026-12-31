@@ -3,8 +3,8 @@
 # Copyright (C) 2026 jdmoore0883
 #
 # Entry point apply_policy: replaces one segment's rules (and brings the lists
-# it is given up to date), applied with rollback. end_connections isn't
-# supported. Results: changed, detail.
+# it is given up to date), applied with rollback. Results: changed,
+# detail.
 # The work is done by files/openwrt-uci.py (its docstring says how); this
 # writes its answer as the results file (module-contract.md).
 

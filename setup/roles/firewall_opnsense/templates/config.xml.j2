@@ -17,7 +17,13 @@
 <opnsense>
   <theme>opnsense</theme>
   <system>
-    <optimization>normal</optimization>
+{#- Room for port scans: a full scan of a honeypot that answers on every port
+    leaves some 131,000 entries in the state table (two per connection), and
+    OPNsense's own limit, 10 % of its memory, is about 149,000. Full, this one
+    takes some 250 MB. "aggressive" drops closed connections after 30 s, not
+    90 s. #}
+    <optimization>aggressive</optimization>
+    <maximumstates>500000</maximumstates>
     <hostname>{{ funhau5_input.firewall.name }}</hostname>
     <domain>{{ funhau5_input.firewall.domain | default('internal') }}</domain>
 {#- Its own DNS (T-073): the servers the core gives (the gatekeeper's transit

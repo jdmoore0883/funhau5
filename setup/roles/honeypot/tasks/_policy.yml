@@ -6,9 +6,8 @@
 # apply_policy): the segment's fixed rules (segment role, rules.yml), plus,
 # with internet access, out through WAN 2 just before the default deny. The
 # bogon, hairpin, spoofing and encrypted DNS blocks come first either way.
-# In: hp_internet (true or false), hp_end_connections (optional, true: end
-#     the guest's open connections too), and sg_id, sg_nic, sg_guest,
-#     sg_rules, sg_lists, fw_check_input (the segment role).
+# In: hp_internet (true or false), and sg_id, sg_nic, sg_guest, sg_rules,
+#     sg_lists, fw_check_input (the segment role).
 
 - name: The rules
   ansible.builtin.set_fact:
@@ -26,6 +25,5 @@
       'segments': fw_check_input.segments | rejectattr('name', 'equalto', sg_id) | list
         + [{'name': sg_id, 'role': 'honeypot', 'nic': sg_nic | int}],
       'lists': sg_lists,
-      'segment': {'name': sg_id} | combine({'end_connections': sg_guest}
-        if hp_end_connections | default(false) | bool else {}),
+      'segment': {'name': sg_id},
       'rules': {sg_id: hp_rules}}) }}

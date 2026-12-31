@@ -4,8 +4,10 @@
 #
 # A honeypot segment's fixed rules, in order (first match wins): every plain
 # DNS query goes to the resolver (port 53, any address: redirected, the
-# source kept); encrypted DNS (port 853) is blocked, so clients fall back to
-# plain DNS, and so is port 443 to known DNS over HTTPS servers; no spoofing, no hairpin, no bogons, default deny. Internet
+# source kept), and so does every NTP request (UDP 123), so their clocks are
+# right with or without internet access; encrypted DNS (port 853) is blocked,
+# so clients fall back to plain DNS, and so is port 443 to known DNS over
+# HTTPS servers; no spoofing, no hairpin, no bogons, default deny. Internet
 # access (the honeypot role's _policy.yml) adds one rule just before the
 # default deny, so it never lifts any of the others: bogons stay blocked
 # whatever is set.
@@ -40,7 +42,9 @@
       {%- set ns = namespace(r=[
         {'name': 'No spoofed sources', 'action': 'block', 'from': '!' ~ sg_guest, 'to': 'any'},
         {'name': 'All plain DNS to the resolver', 'action': 'redirect', 'from': sg_guest, 'to': 'any',
-         'protocol': 'any', 'port': 53, 'redirect_to': sg_resolver}]) -%}
+         'protocol': 'any', 'port': 53, 'redirect_to': sg_resolver},
+        {'name': 'All NTP to the resolver', 'action': 'redirect', 'from': sg_guest, 'to': 'any',
+         'protocol': 'udp', 'port': 123, 'redirect_to': sg_resolver}]) -%}
       {%- for p in segment_blocked_dns_ports -%}
       {%- set ns.r = ns.r + [{'name': 'No encrypted DNS (port ' ~ p ~ ')', 'action': 'block', 'from': sg_guest,
         'to': 'any', 'protocol': 'any', 'port': p}] -%}

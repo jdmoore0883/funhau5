@@ -3,8 +3,8 @@
 # Copyright (C) 2026 jdmoore0883
 #
 # Written by Funhau5 Stage 2; rewritten on every run.
-# The resolver's own firewall (the real one is the firewall VM): DNS in from
-# zone 2 only, SSH in from the main server only, nothing forwarded.
+# The resolver's own firewall (the real one is the firewall VM): DNS and
+# NTP in from zone 2 only, SSH in from the main server only, nothing forwarded.
 
 flush ruleset
 
@@ -16,6 +16,7 @@ table inet filter {
         ct state invalid drop
         ip saddr {{ resolver_clients }} ip daddr {{ resolver_address }} udp dport 53 accept
         ip saddr {{ resolver_clients }} ip daddr {{ resolver_address }} tcp dport 53 accept
+        ip saddr {{ resolver_clients }} ip daddr {{ resolver_address }} udp dport 123 accept
         ip saddr {{ resolver_admin }} ip daddr {{ resolver_address }} tcp dport 22 accept
         ip saddr {{ resolver_admin }} icmp type echo-request accept
     }

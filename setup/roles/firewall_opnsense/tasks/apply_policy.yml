@@ -5,11 +5,9 @@
 # Entry point apply_policy: replace one segment's rules with the core's
 # (e.g. at the end of a build window). In (from the core): funhau5_input
 # with segments, segment (name), lists and rules. The segment's interface
-# must already be there (add_segment). With segment.end_connections (an IPv4
-# address), every connection open to or from that address is ended once the
-# rules are in place: OPNsense lets open connections carry on after a rule
-# change. Results: changed, detail. Running it again changes nothing (but
-# ends connections again, if asked to).
+# must already be there (add_segment). Connections already open carry on
+# after a rule change; new ones follow the new rules. Results: changed,
+# detail. Running it again changes nothing.
 
 - name: Read the core's input
   ansible.builtin.include_tasks: _input.yml
@@ -21,39 +19,14 @@
       - funhau5_input.segment.name | default('') is match('^[a-z][a-z0-9]{0,15}$')
       - funhau5_input.segments | selectattr('name', 'equalto', funhau5_input.segment.name) | list | length == 1
       - funhau5_input.rules[funhau5_input.segment.name] is defined
-      - funhau5_input.segment.end_connections | default('0.0.0.0') is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
     fail_msg: >-
-      apply_policy needs a segment that is listed in segments and has rules
-      (and end_connections, if given, an IPv4 address).
+      apply_policy needs a segment that is listed in segments and has rules.
     quiet: true
 
 - name: Put the segment's rules in place
   ansible.builtin.include_tasks: _policy.yml
   vars:
     opn_pol_seg: "{{ funhau5_input.segment.name }}"
-
-- name: End the connections already open
-  when: funhau5_input.segment.end_connections is defined
-  block:
-    # A static name: an include's name is templated even when its block is skipped.
-    - name: End every connection of the given addresses
-      ansible.builtin.include_tasks: _api.yml
-      vars:
-        opn_path: diagnostics/firewall/kill_states
-        opn_method: POST
-        opn_body:
-          filter: "{{ funhau5_input.segment.end_connections }}"
-
-    - name: Stop if OPNsense didn't
-      ansible.builtin.fail:
-        msg: >-
-          The new rules are in place, but the firewall didn't end the connections already open
-          (answer {{ opn_status }}): {{ opn_json | to_json | truncate(400) }}
-      when: opn_status | int != 200 or opn_json.result | default('') != 'ok'
-
-    - name: Keep how many
-      ansible.builtin.set_fact:
-        opn_ended: "{{ opn_json.dropped_states | default(0) | int }}"
 
 - name: Write the results file
   ansible.builtin.copy:
@@ -63,7 +36,5 @@
   vars:
     opn_results:
       changed: "{{ opn_pol_changed | bool }}"
-      detail: >-
-        rules: {{ opn_pol_detail | join(', ') if opn_pol_changed | bool else 'unchanged' }}
-        {{- ('; connections ended: ' ~ opn_ended) if opn_ended is defined else '' }}
+      detail: "rules: {{ opn_pol_detail | join(', ') if opn_pol_changed | bool else 'unchanged' }}"
       requests: []

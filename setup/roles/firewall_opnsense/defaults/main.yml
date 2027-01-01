@@ -26,3 +26,10 @@ opnsense_firmware_wait_tries: 180
 opnsense_log_descr: Funhau5 firewall log to the main server
 opnsense_log_programs: [filter, filterlog]
 opnsense_log_rfc5424: "1"
+
+# The firewall's own copies of its logs: a file over this size (MB) is closed
+# and a new one started, and this many files are kept of each log. OPNsense
+# looks at them once an hour only, so a file can grow past the size in
+# between; both settings are for every log it keeps, not just the firewall's.
+opnsense_log_file_mb: 100
+opnsense_log_files: 5

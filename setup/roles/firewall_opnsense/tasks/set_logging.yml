@@ -13,6 +13,9 @@
 # The destination is found again by its description; a second one with the
 # same description is removed. Only the firewall log is sent, every level
 # and facility.
+#
+# Also limits the firewall's own copies of its logs (size and number of
+# files): by default OPNsense sets no size, and a long scan fills its disk.
 
 - name: Read the core's input
   ansible.builtin.include_tasks: _input.yml
@@ -76,6 +79,51 @@
       description: "{{ opnsense_log_descr }}"
     opn_log_changed: false
     opn_log_notes: []
+    opn_log_keep:
+      maxpreserve: "{{ opnsense_log_files | string }}"
+      maxfilesize: "{{ opnsense_log_file_mb | string }}"
+
+- name: Read how much of its logs the firewall keeps
+  ansible.builtin.include_tasks: _api.yml
+  vars:
+    opn_path: syslog/settings/get
+
+- name: Stop if OPNsense didn't say
+  ansible.builtin.fail:
+    msg: "The firewall didn't give its logging settings (answer {{ opn_status }})."
+  when: opn_status | int != 200 or opn_json.syslog.general.maxpreserve is not defined
+
+- name: Compare it with the limits wanted
+  ansible.builtin.set_fact:
+    opn_log_keep_differs: >-
+      {{ opn_json.syslog.general.maxpreserve | string != opn_log_keep.maxpreserve
+      or opn_json.syslog.general.maxfilesize | default('', true) | string != opn_log_keep.maxfilesize }}
+
+- name: Limit the firewall's own logs
+  when: opn_log_keep_differs | bool
+  block:
+    - name: Set the size and the number of files
+      ansible.builtin.include_tasks: _api.yml
+      vars:
+        opn_path: syslog/settings/set
+        opn_method: POST
+        opn_body:
+          syslog:
+            general: "{{ opn_log_keep }}"
+
+    - name: Stop if OPNsense didn't take them
+      ansible.builtin.fail:
+        msg: >-
+          The firewall didn't take the limits on its own logs (answer {{ opn_status }}):
+          {{ opn_json.validations | default(opn_json) | to_json | truncate(400) }}
+      when: opn_status | int != 200 or opn_json.result | default('') != 'saved'
+
+    - name: Note the limits
+      ansible.builtin.set_fact:
+        opn_log_changed: true
+        opn_log_notes: >-
+          {{ opn_log_notes + ['its own logs limited to ' ~ opn_log_keep.maxpreserve ~ ' files of '
+          ~ opn_log_keep.maxfilesize ~ ' MB each'] }}
 
 - name: Find this module's destinations
   ansible.builtin.include_tasks: _api.yml

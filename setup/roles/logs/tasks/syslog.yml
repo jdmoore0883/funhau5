@@ -116,6 +116,25 @@
         group: root
         mode: "0755"
 
+    # Files rolled by the earlier script belong to the group root: the stream
+    # can't read them.
+    - name: Look for the listener's files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: ["{{ logs_syslog_file }}", "{{ logs_syslog_file }}.1"]
+      register: logs_syslog_files
+
+    - name: Let the stream read them
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        state: file
+        owner: root
+        group: "{{ honeypot_logs_parse_user }}"
+        mode: "0640"
+      loop: "{{ logs_syslog_files.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+
     # The forced command a guest runs, here for the listener's file.
     - name: Install the firewall log's stream command
       ansible.builtin.template:

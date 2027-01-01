@@ -4,7 +4,11 @@
 #
 # Run by rsyslog when the firewall's log file reaches its size limit
 # (written by Stage 2): the file is moved to .1, uncompressed, replacing the
-# older one, and rsyslog starts a new file. The firewall log's stream reads
+# older one, and an empty one takes its place. The firewall log's stream reads
 # the rest of the .1 file before moving on, as it does for a honeypot's log.
+# The empty file is made here because rsyslog, after a roll, makes its file
+# without the group set in its settings, and the stream couldn't read it.
 set -eu
+install -m 0640 -o root -g '{{ honeypot_logs_parse_user }}' /dev/null '{{ logs_syslog_file }}.new'
 mv -f -- '{{ logs_syslog_file }}' '{{ logs_syslog_file }}.1'
+mv -f -- '{{ logs_syslog_file }}.new' '{{ logs_syslog_file }}'

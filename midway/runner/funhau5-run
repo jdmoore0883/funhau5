@@ -24,7 +24,6 @@ is logged to /var/log/funhau5/runner.log, without secrets.
 
 Actions:
   check_login      {"user": NAME, "password": TEXT}  PAM service funhau5-midway
-  test             {"steps": 1-10, "seconds": 0-10}  a few timed steps
   firewall_status  {}  the firewall module's status entry point, through
                    funhau5-module-run, with the input Stage 2 keeps in
                    /etc/funhau5/firewall/core.json; the result carries
@@ -122,9 +121,11 @@ Actions:
                    read-only, aged out by their retention), its clean
                    backup deleted, and the segment removed (kept as a spare)
   logs_retention   {"folder": "hp04-1765800000", "days": 30,
-                   "bytes": 1073741824}  one log folder's retention, live or
-                   kept: its settings.json (the parser reads it every pass)
-                   and its quota (the size plus room for raw files)
+                   "bytes": 1073741824, "logs_disk_gb": 0}  one log
+                   folder's retention, live or kept: its settings.json (the
+                   parser reads it every pass) and its quota (the size plus
+                   room for raw files); logs_disk_gb as honeypot_create's,
+                   grown first (T-113)
   logs_delete      {"folder": "hp04-1765800000"}  kept logs deleted (the
                    folder, and its quota lifted); a live honeypot's logs
                    are refused (they go with the honeypot's delete);
@@ -619,13 +620,6 @@ def log_line(text):
 
 
 # ------------------------------------------------------------ actions
-
-
-def action_test(data):
-    for step in range(1, data["steps"] + 1):
-        progress(step, data["steps"], f"Test step {step}")
-        time.sleep(data["seconds"])
-    return True, f"Test finished: {data['steps']} steps."
 
 
 def action_check_login(data):
@@ -1851,6 +1845,7 @@ def action_logs_retention(data):
                 "honeypot_logs_folder": folder,
                 "honeypot_logs_days": days,
                 "honeypot_logs_bytes": size,
+                "honeypot_logs_disk_gb": data["logs_disk_gb"],
             },
             out_var="honeypot_out",
         )
@@ -3982,7 +3977,6 @@ def _catalogue_archive(tree, out):
 
 ACTIONS = {
     "check_login": ({"user": Name(), "password": Secret()}, action_check_login),
-    "test": ({"steps": Int(1, 10), "seconds": Int(0, 10)}, action_test),
     "firewall_status": ({}, action_firewall_status),
     "gatekeeper_status": ({}, action_gatekeeper_status),
     "gatekeeper_dns": (
@@ -4040,7 +4034,12 @@ ACTIONS = {
         action_honeypot_delete,
     ),
     "logs_retention": (
-        {"folder": LogFolder(), "days": Int(*LOGS_DAYS), "bytes": Int(*LOGS_BYTES)},
+        {
+            "folder": LogFolder(),
+            "days": Int(*LOGS_DAYS),
+            "bytes": Int(*LOGS_BYTES),
+            "logs_disk_gb": Int(*LOGS_DISK_GB),
+        },
         action_logs_retention,
     ),
     "logs_delete": ({"folder": LogFolder()}, action_logs_delete),

@@ -762,6 +762,14 @@ a:hover {
   cursor: pointer;
 }
 
+/* A link styled as a button: centre its text, as a real button does. */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .button:hover {
   background: var(--accent-hover, #ffd88a);
 }

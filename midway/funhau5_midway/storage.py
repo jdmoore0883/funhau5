@@ -21,8 +21,9 @@ nothing is stored.
   for raw files not yet parsed, plus its export cache; Fluent Bit's
   in-flight folder; 5 % of the disk (at least 512 MiB) never allotted.
 
-The log disk only grows: a honeypot whose logs don't fit grows it by the
-shortfall (whole GiB), taken from the guest storage.
+The log disk only grows: a honeypot whose logs don't fit, or a log folder's
+larger size (T-113), grows it by the shortfall (whole GiB), taken from the
+guest storage.
 """
 
 import math
@@ -74,6 +75,25 @@ def folder_bytes(figure):
 
 def logs_reserve(total):
     return max(int(total * LOGS_RESERVE_SHARE), LOGS_RESERVE_MIN)
+
+
+def _logs_room(logs, grow):
+    """What the log disk (its ledger entry) has left to allot once it has
+    grown by this much. The reserve is a share of the disk: it grows too."""
+    total = logs["total"] + grow
+    return total - logs_reserve(total) - logs["allotted"]
+
+
+def _logs_growth(wanted, logs):
+    """How much the log disk must grow (bytes, whole GiB) to have this much
+    left to allot; 0 if it has."""
+    short = wanted - logs["available"]
+    if short <= 0:
+        return 0
+    grow = math.ceil(short / GIB) * GIB
+    while _logs_room(logs, grow) < wanted:
+        grow += GIB
+    return grow
 
 
 def _num(value):
@@ -250,7 +270,7 @@ def check(wanted, led):
         out["reason"] = "The storage can't be read, so the check can't be made."
         return out
     short = wanted["logs"] - logs["available"]
-    grow = math.ceil(short / GIB) * GIB if short > 0 else 0
+    grow = _logs_growth(wanted["logs"], logs)
     out["lines"].append(
         {
             "where": "Log disk",
@@ -286,6 +306,74 @@ def check(wanted, led):
             + "."
         )
     return out
+
+
+def resize(figure, now, led):
+    """Whether a log folder's size can go from now to figure (bytes, T-113):
+    {"ok" (True, False, or None if it can't be told), "more" (what it needs
+    more of the log disk), "available", "grow" (bytes the log disk must grow
+    by first), "from_gb", "logs_disk_gb" (its size now and then, GiB; 0 if it
+    doesn't grow), "storage", "storage_left" (where the growth comes from),
+    "largest" (the largest size that fits, if this one doesn't), "reason"}."""
+    logs, guest = led.get("logs"), led.get("guest")
+    more = folder_bytes(figure) - folder_bytes(now)
+    out = {
+        "ok": True,
+        "more": max(more, 0),
+        "available": max(logs["available"], 0) if logs else None,
+        "grow": 0,
+        "from_gb": 0,
+        "logs_disk_gb": 0,
+        "storage": guest["name"] if guest else None,
+        "storage_left": max(guest["available"], 0) if guest else None,
+        "largest": None,
+        "reason": None,
+    }
+    if more <= 0:
+        return out
+    if logs is None:
+        out.update(ok=None, reason="The storage can't be read, so a larger size can't be checked.")
+        return out
+    grow = _logs_growth(more, logs)
+    if not grow:
+        return out
+    if guest is None or not logs.get("size"):
+        out.update(
+            ok=None,
+            reason="The log disk would have to grow, but its size or its storage in Proxmox"
+            " can't be read.",
+        )
+        return out
+    short = grow - out["storage_left"]
+    if short > 0:
+        room = _logs_room(logs, out["storage_left"] // GIB * GIB)
+        out["ok"] = False
+        out["largest"] = _largest(now, max(room, logs["available"]))
+        out["reason"] = (
+            f"That size needs the log disk to grow by {_gib(grow)}, but {guest['name']} has only"
+            f" {_gib(out['storage_left'])} left to allot: {_gib(short)} short. "
+        ) + (
+            f"The largest size that fits is {out['largest'] // MIB:,} MiB."
+            if out["largest"] > now
+            else "No larger size fits until some space is freed."
+        )
+        return out
+    size = math.ceil(logs["size"] / GIB)
+    out.update(grow=grow, from_gb=size, logs_disk_gb=size + grow // GIB)
+    return out
+
+
+def _largest(now, room):
+    """The largest size (bytes, whole MiB) a folder of size now can have when
+    it can take this much more; now if there is none larger."""
+    low, high = now // MIB, retention.MIB.stop - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if folder_bytes(mid * MIB) - folder_bytes(now) <= room:
+            low = mid
+        else:
+            high = mid - 1
+    return max(low * MIB, now)
 
 
 def _gib(n):

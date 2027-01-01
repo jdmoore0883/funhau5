@@ -1,7 +1,9 @@
 {#- SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {#- Copyright (C) 2026 jdmoore0883 -#}
 {#- A log folder's own retention (live or kept), changed as a job; on the
-    honeypot page and on the log page. keep: views._retention(). #}
+    honeypot page and on the log page. keep: views._retention(), and after a
+    change that wasn't made: resize (storage.resize) to confirm growing the
+    log disk, or wait, the job to wait for. #}
 {%- from "parts/booking.html" import booking_line %}
 {%- if keep %}
 <section class="section" id="retention">
@@ -9,7 +11,24 @@
   <div class="panel">
     <p class="sub">Events older than the days go, and the oldest go while the database is over the size: whichever comes first. A smaller limit drops events on the parser's next pass.</p>
     {%- for e in keep.errors %}<p class="alert" role="alert">{{ e }}</p>{% endfor %}
-    {%- if keep.job %}
+    {%- if keep.wait %}
+    <p class="alert" role="alert">Another change is taking space on the log disk. Try again once <a href="{{ url_for('main.job_detail', job_id=keep.wait.id) }}">its job</a> is done.</p>
+    {%- endif %}
+    {%- if keep.resize %}
+    {%- set r = keep.resize %}
+    <div role="alert">
+      <p><strong>The log disk has to grow for that.</strong></p>
+      <p>{{ '{:,}'.format(keep.bytes // 1048576) }} MiB needs {{ r.more | nbytes }} more of the log disk, and {{ r.available | nbytes }} is left to allot. The log disk would grow by {{ r.grow | nbytes }}, from {{ r.from_gb }} to {{ r.logs_disk_gb }} GiB, taken from {{ r.storage }} ({{ r.storage_left | nbytes }} left to allot). It can't be shrunk afterwards.</p>
+    </div>
+    <form method="post" action="{{ url_for('main.log_retention', folder=keep.folder) }}" class="form form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="days" value="{{ keep.days }}">
+      <input type="hidden" name="size" value="{{ keep.bytes // 1048576 }}">
+      <input type="hidden" name="grow" value="{{ r.logs_disk_gb }}">
+      <button class="button" type="submit">Grow the log disk and change</button>
+      <a class="button button-quiet" href="{{ url_for('main.log_page', folder=keep.folder) }}#retention">Cancel</a>
+    </form>
+    {%- elif keep.job %}
     <p><a href="{{ url_for('main.job_detail', job_id=keep.job.id) }}">A change is {{ 'running' if keep.job.state == 'running' else 'waiting' }}.</a></p>
     {%- else %}
     <form method="post" action="{{ url_for('main.log_retention', folder=keep.folder) }}" class="form form-row">

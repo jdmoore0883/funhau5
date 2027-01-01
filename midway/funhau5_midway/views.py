@@ -571,12 +571,6 @@ def job_list():
     return render_template("jobs.html", jobs=jobs.recent(g.db, p.size, p.offset), page=p)
 
 
-@bp.route("/jobs/test", methods=["POST"])
-def job_test():
-    job_id = jobs.enqueue(g.db, "test", g.user)
-    return redirect(url_for("main.job_detail", job_id=job_id), code=303)
-
-
 @bp.route("/<any(firewall, gatekeeper):which>/check", methods=["POST"])
 def status_check(which):
     job_id = jobs.enqueue(g.db, f"{which}_status", g.user)
@@ -1569,56 +1563,77 @@ def log_delete(folder):
     return redirect(url_for("main.job_detail", job_id=job_id), code=303)
 
 
-def _retention_short(folder, new_bytes):
-    """Why a larger size doesn't fit the log disk's free allotment, or None
-    (T-075: the disk grows only when a honeypot is installed)."""
-    root = current_app.config["BACKEND"].logs_root()
-    found = logfolders.info(root, folder)
-    old = (found and found["bytes"]) or retention.DEFAULT_BYTES
-    more = storage.folder_bytes(new_bytes) - storage.folder_bytes(old)
-    logs = _ledger(current_app.config["BACKEND"])["logs"]
-    if more <= 0 or logs is None or more <= logs["available"]:
+def _retention_resize(folder, new_bytes):
+    """Whether the folder's new size fits, or the log disk must grow for it
+    (storage.resize, T-113)."""
+    backend = current_app.config["BACKEND"]
+    found = logfolders.info(backend.logs_root(), folder)
+    now = (found and found["bytes"]) or retention.DEFAULT_BYTES
+    return storage.resize(new_bytes, now, _ledger(backend))
+
+
+def _log_space_job(resize):
+    """The waiting or running job a larger size must wait for, if any: the
+    ledger doesn't count what a job will take until it is done. A change that
+    grows the log disk waits for any job that takes log space; one that fits
+    waits only for a job that grows it (that one counted the same space)."""
+    if not resize["more"]:
         return None
-    left = max(logs["available"], 0)
-    return (
-        f"That size needs {more / 2**20:,.0f} MiB more of the log disk, but only"
-        f" {left / 2**20:,.0f} MiB is left to allot. Pick a smaller size, or free"
-        " some space first (delete kept logs you no longer need)."
+    for kind in ("logs_retention", "honeypot_create"):
+        for job in jobs.waiting(g.db, kind):
+            if resize["grow"] or json.loads(job["params"]).get("logs_disk_gb"):
+                return job
+    return None
+
+
+def _retention_again(folder, values, **more):
+    """The log page again, the retention not changed: why not, or what there
+    is to confirm. The form keeps what was asked for."""
+    filters, errors, listing = _events(folder)
+    page = render_template(
+        "log.html",
+        f=_log_folder(folder),
+        where=_log_where(folder),
+        live_module=None,
+        job=_folder_job("logs_delete", folder),
+        keep=dict(_retention(folder), days=values["days"], bytes=values["bytes"], **more),
+        filters=filters,
+        errors=errors,
+        listing=listing,
+        ranges=events.RANGES,
     )
+    return page, 409
 
 
 @bp.route("/logs/<folder>/retention", methods=["POST"])
 def log_retention(folder):
-    """A log folder's own retention (live or kept), as a job."""
+    """A log folder's own retention (live or kept), as a job. If the log disk
+    must grow for it, the page asks first; "grow" is the size (GiB) that was
+    confirmed, only compared with the one worked out here."""
     _log_folder(folder)
     values, errors = retention.clean(request.form)
     if errors:
         abort(400)
     if _folder_job("logs_retention", folder) is not None:
         abort(409)
-    short = _retention_short(folder, values["bytes"])
-    if short:
-        f = _log_folder(folder)
-        keep = dict(_retention(folder), errors=[short], days=values["days"], bytes=values["bytes"])
-        filters, errors, listing = _events(folder)
-        page = render_template(
-            "log.html",
-            f=f,
-            where=_log_where(folder),
-            live_module=None,
-            job=_folder_job("logs_delete", folder),
-            keep=keep,
-            filters=filters,
-            errors=errors,
-            listing=listing,
-            ranges=events.RANGES,
-        )
-        return page, 409
+    resize = _retention_resize(folder, values["bytes"])
+    if resize["ok"] is not True:
+        return _retention_again(folder, values, errors=[resize["reason"]])
+    wait = _log_space_job(resize)
+    if wait is not None:
+        return _retention_again(folder, values, wait=wait)
+    if resize["grow"] and request.form.get("grow") != str(resize["logs_disk_gb"]):
+        return _retention_again(folder, values, resize=resize)
     job_id = jobs.enqueue(
         g.db,
         "logs_retention",
         g.user,
-        {"folder": folder, "days": values["days"], "bytes": values["bytes"]},
+        {
+            "folder": folder,
+            "days": values["days"],
+            "bytes": values["bytes"],
+            "logs_disk_gb": resize["logs_disk_gb"],
+        },
     )
     log.info("logs %s retention change asked for by %s (job %s)", folder, g.user, job_id)
     return redirect(url_for("main.job_detail", job_id=job_id), code=303)

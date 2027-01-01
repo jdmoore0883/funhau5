@@ -25,9 +25,10 @@
 #   honeypot_logs_days, honeypot_logs_bytes - create: the retention (the
 #                       module's own figure or the operator's, the Midway
 #                       picks); logs_retention: the folder's new one
-#   honeypot_logs_disk_gb - create only, optional: the log disk's new size
-#                       (GiB), grown before the guest is made (storage
-#                       allotments; 0 or missing: as it is)
+#   honeypot_logs_disk_gb - create, logs_retention, optional: the log
+#                       disk's new size (GiB), grown before the guest is made
+#                       or the retention changed (storage allotments; 0 or
+#                       missing: as it is)
 #   honeypot_segment  - enable, disable, reset, internet, cap, delete:
 #                       HP01 ... HP99
 #   honeypot_reset_after - reset only: enable or stop, once restored

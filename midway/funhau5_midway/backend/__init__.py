@@ -50,7 +50,6 @@ the app starts.
 
 # The runner actions a job may run (the runner checks its own list as well).
 JOB_ACTIONS = (
-    "test",
     "firewall_status",
     "gatekeeper_status",
     "gatekeeper_dns",

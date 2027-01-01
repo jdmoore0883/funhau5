@@ -16,6 +16,9 @@ change anything.
   container version are the same honeypot in two kinds of guest.
 - **The right time for every honeypot**, with or without internet access: all
   their time requests (NTP) go to the resolver, which answers them itself.
+- **The log disk grows when you raise a log's retention**: a size that doesn't
+  fit no longer stops at an error. The page says how much the disk would grow,
+  and grows it once you confirm.
 
 ### Changed
 
@@ -26,7 +29,26 @@ change anything.
   once, and closed ones are dropped sooner. New installs only; on an older one,
   set both in OPNsense, under Firewall, Settings, Advanced (Firewall Maximum
   States: 500000; Firewall Optimization: aggressive).
+- **Every honeypot's logs are rotated by size**, set up by the core the same way
+  in each, so a long scan can't fill a honeypot's disk and stop its log.
+  Rebuild a honeypot you already have to get it. A module of your own must no
+  longer rotate its streamed logs itself.
 - **The iperf honeypot** is now called "iperf speed test (container)".
+
+### Fixed
+
+- **Portspoof logs where a port scan comes from.** Most scans used to show with
+  no source and no port. Rebuild Portspoof to get it.
+- **The firewall's log no longer stops in the Midway** once it reaches 64 MB.
+- **A long scan no longer fills the firewall's disk** with OPNsense's own logs:
+  they're now limited in size. This also shortens how far back OPNsense's other
+  logs go, to 5 files each.
+- **Growing the log disk leaves enough room**: it could end up a little short,
+  since the space kept in reserve grows with the disk.
+
+### Removed
+
+- **The "Run a test job" button** on the Jobs page, and the job behind it.
 
 ## 0.1.0-dev
 

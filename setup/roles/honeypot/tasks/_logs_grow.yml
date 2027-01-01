@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 jdmoore0883
 #
-# Grow the log disk before a honeypot is created, when the Midway's storage
-# check says its logs don't fit (storage allotments). Done the way Proxmox
+# Grow the log disk before a honeypot is created or a log folder's retention
+# is raised, when the Midway's storage check says the logs don't fit (storage
+# allotments). Done the way Proxmox
 # documents it: enlarge the disk through the API (the VM keeps running;
 # disks only ever grow), let the guest see the new size, then grow the file
 # system (XFS on the whole disk: no partition to grow first). A size that
@@ -29,7 +30,7 @@
   ansible.builtin.fail:
     msg: >-
       The log disk (serial {{ honeypot_logs_disk_serial }}) isn't on this VM ({{ fw_self_vmid }}) just once,
-      so it can't be grown. Run the logs section again (sudo funhau5-setup logs), then install the honeypot.
+      so it can't be grown. Run the logs section again (sudo funhau5-setup logs), then try again.
   when: hp_grow_disk | length != 1
 
 - name: Work out its size now (bytes) and the new one

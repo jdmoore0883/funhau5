@@ -8,10 +8,6 @@
   <div class="section-head">
     <h1 class="heading">Jobs</h1>
     <span class="muted">One at a time, oldest first. Times in UTC.</span>
-    <form method="post" action="{{ url_for('main.job_test') }}" class="push-right">
-      <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button class="button" type="submit">Run a test job</button>
-    </form>
   </div>
   {{ pager(page, 'main.job_list', {}) }}
   <div class="table-wrap">

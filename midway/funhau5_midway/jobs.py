@@ -21,7 +21,6 @@ log = logging.getLogger(__name__)
 # parameters, or a check for the caller's: {field: pattern for text, or a
 # range for a whole number}.
 JOB_PARAMS = {
-    "test": {"steps": 3, "seconds": 2},
     "firewall_status": {},
     "gatekeeper_status": {},
     # Built from the database when it runs (exports.apply_params), so a
@@ -98,7 +97,13 @@ JOB_CHECKS = {
     "honeypot_cap": {"segment": _SEGMENT, "mbit": range(0, 10001)},
     "honeypot_delete": {"segment": _SEGMENT, "logs": re.compile(r"^(keep|delete)$")},
     "logs_delete": {"folder": _FOLDER},
-    "logs_retention": {"folder": _FOLDER, "days": _DAYS, "bytes": _BYTES},
+    "logs_retention": {
+        "folder": _FOLDER,
+        "days": _DAYS,
+        "bytes": _BYTES,
+        # As honeypot_create's: grown before the change (0: none; T-113).
+        "logs_disk_gb": range(0, 65537),
+    },
     "module_add": {"upload": re.compile(r"^[0-9a-f]{32}\.(tgz|zip|7z)$")},
     "module_remove": {"module": re.compile(r"^honeypot_[a-z0-9_]{1,40}$")},
     "resolver_upstream": {"servers": re.compile(rf"^({_IPV4}(?:,{_IPV4}){{0,3}})?$")},

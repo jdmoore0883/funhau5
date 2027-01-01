@@ -8,7 +8,8 @@ its module's own logs_retention, else the default (the Settings page), and
 its page can change it before Install (details.py, T-079). A folder's own
 (its settings.json and its disk quota) changes through a job
 (logs_retention). A larger size must fit what the log disk has left to allot
-(storage.py); the pages refuse one that doesn't.
+(storage.py); if it doesn't, the page offers to grow the log disk first
+(T-113), and refuses it when the guest storage can't cover that.
 """
 
 import shutil

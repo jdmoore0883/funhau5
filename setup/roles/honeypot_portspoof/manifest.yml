@@ -14,7 +14,7 @@ description: >-
   Answers on every TCP port with a made-up service banner, so port scans of
   WAN 2 find thousands of open services. Logs each probe: time, source
   address and port.
-version: 0.1.1
+version: 0.1.2
 entry_points: [build]
 
 # Offers to take WAN 2's catch-all: every TCP port no other honeypot uses,
@@ -59,14 +59,16 @@ internet: false
 # connection, e.g. "1765800000 # Service_probe # SIGNATURE_SEND #
 # source_ip:192.0.2.7 # dst_port:443" (no source port).
 logs:
+  # A busy scan writes some 165 MB an hour.
   - path: /var/log/netsvc/connections.log
+    max_mb: 300
     transport: tcp
     format:
       type: regex
       time: epoch
       pattern: >-
         ^(?P<time>[0-9]{1,12}) # Service_probe # SIGNATURE_SEND #
-        source_ip:(?P<src>[0-9A-Fa-f.:]{1,45}) # dst_port:(?P<port>[0-9]{1,5})$
+        source_ip:(?P<src>\?|[0-9A-Fa-f.:]{1,45}) # dst_port:(?P<port>[0-9]{1,5})$
 ssh_server: openssh
 ssh_port: 22
 

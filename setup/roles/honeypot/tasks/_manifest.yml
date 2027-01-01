@@ -91,6 +91,17 @@
             == hp_manifest.logs | selectattr('name', 'defined') | list | length
           - hp_manifest.logs | selectattr('transport', 'defined') | map(attribute='transport')
             | reject('in', ['tcp', 'udp']) | list | length == 0
+          # Rotation in the guest, done by the core: a log's size limit, and the
+          # services to restart if they hold it open. The logs (each file and
+          # its one old copy) may take half the guest's disk at most.
+          - hp_manifest.logs | map(attribute='max_mb', default=honeypot_rotate_mb) | reject('integer') | list | length == 0
+          - hp_manifest.logs | map(attribute='max_mb', default=honeypot_rotate_mb) | map('int') | reject('ge', 1) | list | length == 0
+          - hp_manifest.logs | map(attribute='max_mb', default=honeypot_rotate_mb) | map('int') | sum * 4
+            <= hp_manifest.guest.disk_gb | int * 1024
+          - hp_manifest.logs | map(attribute='restart', default=[]) | select('string') | list | length == 0
+          - hp_manifest.logs | map(attribute='restart', default=[]) | select('mapping') | list | length == 0
+          - hp_manifest.logs | map(attribute='restart', default=[]) | flatten | map('string')
+            | reject('match', '^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$') | list | length == 0
           - hp_manifest.internet | default(false) is boolean
           - hp_manifest.logs_retention.days | default(1) | int > 0
           - hp_manifest.logs_retention.bytes | default(1) | int > 0

@@ -8,12 +8,13 @@
 # firewall's redirect. In order:
 #   1. Python (for Ansible), a neutral hostname that Proxmox leaves alone;
 #   2. packages; postfix removed; Portspoof's own user;
-#   3. the pinned source, checked against its SHA-256, compiled, installed
-#      under neutral names, with the signature file only (no fuzzer, no
-#      exploit payloads);
+#   3. the pinned source, checked against its SHA-256, one line changed (the
+#      source address it logs), compiled, installed under neutral names,
+#      with the signature file only (no fuzzer, no exploit payloads);
 #   4. a systemd service (its own user, no privileges, more open files),
-#      the log and its rotation, and an nftables ruleset that sends every
-#      TCP port to its one port, except the SSH port for the main server;
+#      the log folder (the core sets up the rotation), and an nftables
+#      ruleset that sends every TCP port to its one port, except the SSH
+#      port for the main server;
 #      both enabled, not started (they start with the guest's next start,
 #      after the build);
 #   5. the log stream (module-contract.md): the core's account (a shell,
@@ -112,6 +113,17 @@
     remote_src: true
     extra_opts: [--strip-components=1]
 
+# Upstream asks for the visitor's address again when it logs, which fails
+# once the visitor has reset the connection (as port scanners do): it then
+# logs "?". accept() already gave the address, so log that one.
+- name: Log the address the connection came with
+  ansible.builtin.replace:
+    path: "{{ ps_build_dir }}/src/connection.cpp"
+    regexp: '^(\s+)get_ipstr\(fd, ipstr\);$'
+    replace: '\1inet_ntop(AF_INET, &peer.sin_addr, ipstr, sizeof(ipstr));'
+  register: ps_patch
+  failed_when: ps_patch.msg != '1 replacements made'
+
 - name: Configure the build
   ansible.builtin.command:
     argv: [cmake, -S, "{{ ps_build_dir }}", -B, "{{ ps_build_dir }}/out", -DCMAKE_BUILD_TYPE=Release]
@@ -155,14 +167,6 @@
     owner: "{{ ps_user }}"
     group: "{{ ps_user }}"
     mode: "0750"
-
-- name: Log rotation
-  ansible.builtin.template:
-    src: logrotate.j2
-    dest: "/etc/logrotate.d/{{ ps_service }}"
-    owner: root
-    group: root
-    mode: "0644"
 
 - name: The service
   ansible.builtin.template:

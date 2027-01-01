@@ -11,7 +11,7 @@
 #      rest; postfix removed; one unprivileged user for both servers;
 #   3. per server: a run script (server piped through its jq filter into its
 #      log) and a systemd service (that user, no privileges, a memory limit,
-#      restarted whenever it stops); the logs and their rotation; an
+#      restarted whenever it stops); the logs (the core rotates them); an
 #      nftables ruleset letting in the two ports, and the SSH port for the
 #      main server only; all enabled, not started (they start with the
 #      guest's next start, after the build);
@@ -165,14 +165,6 @@
     group: "{{ ipf_user }}"
     mode: "0640"
   loop: "{{ ipf_logs }}"
-
-- name: Log rotation
-  ansible.builtin.template:
-    src: logrotate.j2
-    dest: /etc/logrotate.d/iperf
-    owner: root
-    group: root
-    mode: "0644"
 
 - name: The services
   ansible.builtin.template:

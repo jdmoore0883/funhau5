@@ -49,7 +49,5 @@ ipf_memory_max: 96M
 ipf_tasks_max: 64
 ipf_nofile: 1024
 
-# How long the logs are kept here (weeks); the main server streams them live.
-ipf_log_weeks: 8
 # The log stream's account: its home (the core picks the name).
 ipf_stream_home: /var/lib/monitor

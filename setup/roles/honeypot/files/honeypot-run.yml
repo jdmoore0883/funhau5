@@ -9,6 +9,8 @@
 #   funhau5_handover     - the handover folder: in/ (input), out/ (results)
 # and the core's input (in/input.yml) as extra variables, with the guest in
 # funhau5_input.guest: address, user, key_file (a file's name in in/).
+# After a build it also sets up the rotation of the module's logs
+# (funhau5_input.rotate), the same in every honeypot.
 # The guest's host key is accepted the first time and kept in the handover
 # folder, so it lasts for this run only.
 #
@@ -64,6 +66,77 @@
       ansible.builtin.include_role:
         name: "{{ funhau5_module }}"
         tasks_from: "{{ funhau5_entry_point }}"
+
+    # Rotation of the streamed logs, by size, with the guest's own logrotate.
+    # The file is moved and one old copy kept as it is (no compression, no
+    # truncation): the log stream finishes <file>.1 first. logrotate works as
+    # the log's owner, never as root, in a folder the service can write to.
+    # Straight after the build: its own clean-up starts seconds later.
+    - name: Look for logrotate, and the owners of the log folders
+      ansible.builtin.shell:
+        cmd: |
+          command -v logrotate >/dev/null || { echo 'logrotate is not installed' >&2; exit 1; }
+          stat -c '%U %G' -- {{ funhau5_input.rotate | map(attribute='path') | map('dirname') | map('quote') | join(' ') }}
+      register: hr_owners
+      changed_when: false
+      when: funhau5_entry_point == 'build'
+
+    - name: The logs' rotation
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/local-logs
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          {% for log in funhau5_input.rotate %}
+          {{ log.path }} {
+          	size {{ log.max_mb }}M
+          	rotate 1
+          	nodateext
+          	nocompress
+          	missingok
+          	create 0640 {{ hr_owners.stdout_lines[loop.index0] }}
+          	su {{ hr_owners.stdout_lines[loop.index0] }}
+          {% if log.restart %}
+          	postrotate
+          		systemctl try-restart {{ log.restart | join(' ') }}
+          	endscript
+          {% endif %}
+          }
+          {% endfor %}
+      when: funhau5_entry_point == 'build'
+
+    - name: Folder for the rotation timer's setting
+      ansible.builtin.file:
+        path: /etc/systemd/system/logrotate.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: funhau5_entry_point == 'build'
+
+    # Debian's timer runs once a day. Its other logs keep their own schedule.
+    - name: Check the logs' size every 5 minutes
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/logrotate.timer.d/local.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Timer]
+          OnCalendar=
+          OnCalendar=*:0/5
+          RandomizedDelaySec=0
+      when: funhau5_entry_point == 'build'
+
+    # A dry run: also refuses a log that the module rotates itself.
+    - name: Check the rotation
+      ansible.builtin.shell:
+        cmd: |
+          logrotate -d /etc/logrotate.conf 2>&1 | grep -i '^error' && exit 1
+          systemctl daemon-reload && systemctl -q enable logrotate.timer
+      changed_when: true
+      when: funhau5_entry_point == 'build'
 
     # Before the guest's clean backup is made: files (names and contents)
     # and the system journal. /run and /tmp are gone at its next start.

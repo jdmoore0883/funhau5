@@ -17,7 +17,7 @@ description: >-
   client asked for, and how much data went each way. Clients can ask it to
   send (reverse tests), so it uses upload bandwidth: keep its interface cap
   well under the upload speed.
-version: 0.1.4
+version: 0.1.5
 entry_points: [build]
 
 # Its own ports on WAN 2, each forwarded to the same port on the guest. It
@@ -57,12 +57,15 @@ internet: false
 # each server's output into one JSON object per test (time, src, sport,
 # port, detail), so per-second reports never reach the core.
 logs:
+  # Each server's shell holds its log open: restarted when it is rotated.
   - path: /var/log/iperf/iperf.log
+    restart: [iperf2d]
     format:
       type: json
       time: epoch
       fields: {time: time, src: src, sport: sport, port: port, detail: detail}
   - path: /var/log/iperf/iperf3.log
+    restart: [iperf3d]
     format:
       type: json
       time: epoch

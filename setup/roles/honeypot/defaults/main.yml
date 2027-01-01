@@ -56,6 +56,11 @@ honeypot_state_dir: /var/lib/funhau5/honeypots
 # The main server's address as the honeypots see it (LAN 1, no NAT).
 honeypot_main_address: "{{ firewall_lan1_main }}"
 
+# Rotation in the guest, set up by the core after the build: a log file is
+# moved to <file>.1 once it is this big (MB; a module may set max_mb per log).
+# One old file is kept: the main server streams every line as it comes.
+honeypot_rotate_mb: 100
+
 # How long the core waits for the guest's SSH server before the build, and
 # for the build key to be refused after it (seconds).
 honeypot_ssh_timeout: 300

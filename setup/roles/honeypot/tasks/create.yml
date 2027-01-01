@@ -23,7 +23,8 @@
 #      module needs the internet to build;
 #   4. runs the module's build (as rigger, over SSH with the build key),
 #      handing it the log stream's key and forced command (kept by the core
-#      in honeypot_state_dir/<segment>, with the guest's SSH host key);
+#      in honeypot_state_dir/<segment>, with the guest's SSH host key); the
+#      runner's playbook then sets up the logs' rotation (honeypot-run.yml);
 #   5. checks that the build key is refused and the stream key can only run
 #      its forced command, closes the build window (internet access from
 #      here on is what the manifest says: internet, no if it isn't there),
@@ -90,6 +91,14 @@
     hp_cap: >-
       {{ honeypot_cap_mbit | int if honeypot_cap_mbit | default(-1) | int >= 0 else honeypot_cap_default | int }}
     hs_logs: "{{ hp_manifest.logs | map(attribute='path') | list }}"
+    # For the rotation the core sets up in the guest (honeypot-run.yml).
+    hp_rotate: >-
+      {%- set out = [] -%}
+      {%- for log in hp_manifest.logs -%}
+      {%- set _ = out.append({'path': log.path, 'max_mb': log.max_mb | default(honeypot_rotate_mb) | int,
+      'restart': log.restart | default([])}) -%}
+      {%- endfor -%}
+      {{ out }}
     hp_ssh_server: "{{ hp_manifest.ssh_server | default('openssh') }}"
     hp_ssh_port: "{{ hp_manifest.ssh_port | default(22) | int }}"
 
@@ -441,6 +450,7 @@
             from: "{{ honeypot_main_address }}"
             server: "{{ hp_ssh_server }}"
             port: "{{ hp_ssh_port | int }}"
+          rotate: "{{ hp_rotate }}"
 
     - name: Keep the build's results
       ansible.builtin.set_fact:

@@ -27,8 +27,6 @@ ps_log_file: "{{ ps_log_dir }}/connections.log"
 ps_logs: ["{{ ps_log_file }}"]
 # The one port it listens on; every other TCP port is redirected to it.
 ps_port: 4711
-# How long the log is kept here (weeks); the main server streams it live.
-ps_log_weeks: 8
 # The log stream's account: its home (the core picks the name).
 ps_stream_home: /var/lib/monitor
 # Open files it may hold (one per connection held open).
